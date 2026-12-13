@@ -1,0 +1,22 @@
+{
+  "name": "supplier-check",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@supplier-check/api",
+    "dev:web": "npm run dev --workspace=@supplier-check/web",
+    "build": "npm run build --workspace=@supplier-check/shared && npm run build --workspace=@supplier-check/api && npm run build --workspace=@supplier-check/web",
+    "typecheck": "npm run typecheck --workspace=@supplier-check/shared && npm run typecheck --workspace=@supplier-check/api && npm run typecheck --workspace=@supplier-check/web",
+    "lint": "npm run lint --workspace=@supplier-check/shared && npm run lint --workspace=@supplier-check/api && npm run lint --workspace=@supplier-check/web",
+    "test": "npm run test --workspace=@supplier-check/shared && npm run test --workspace=@supplier-check/api",
+    "migrate": "npm run migrate --workspace=@supplier-check/api",
+    "seed": "npm run seed --workspace=@supplier-check/api"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}
