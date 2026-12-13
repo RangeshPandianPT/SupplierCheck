@@ -1,0 +1,477 @@
+import type { Pool, RowDataPacket } from 'mysql2/promise';
+import type { BusinessType, MemberStatus, WorkspaceRole } from '@supplier-check/shared';
+import type {
+  AuditLogRecord,
+  BusinessProfileRecord,
+  DataStore,
+  PasswordResetTokenRecord,
+  SessionRecord,
+  UserRecord,
+  WorkspaceMemberDetail,
+  WorkspaceMemberRecord,
+  WorkspaceRecord,
+  WorkspaceWithRole,
+} from './store.js';
+
+interface UserRow extends RowDataPacket {
+  id: string;
+  name: string;
+  email: string;
+  password_hash: string;
+  email_verified_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface SessionRow extends RowDataPacket {
+  id: string;
+  user_id: string;
+  token_hash: string;
+  expires_at: Date;
+  revoked_at: Date | null;
+  created_at: Date;
+}
+
+interface ResetRow extends RowDataPacket {
+  id: string;
+  user_id: string;
+  token_hash: string;
+  expires_at: Date;
+  used_at: Date | null;
+  created_at: Date;
+}
+
+interface WorkspaceRow extends RowDataPacket {
+  id: string;
+  name: string;
+  business_type: BusinessType;
+  timezone: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface WorkspaceWithRoleRow extends WorkspaceRow {
+  role: WorkspaceRole;
+  status: MemberStatus;
+}
+
+interface MemberRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  role: WorkspaceRole;
+  status: MemberStatus;
+  created_at: Date;
+}
+
+interface MemberDetailRow extends MemberRow {
+  user_name: string;
+  user_email: string;
+}
+
+interface BusinessProfileRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  legal_name: string;
+  trade_name: string | null;
+  gstin: string | null;
+  address_line1: string | null;
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface AuditLogRow extends RowDataPacket {
+  id: string;
+  workspace_id: string | null;
+  actor_user_id: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  metadata_json: string | Record<string, unknown> | null;
+  created_at: Date;
+}
+
+function mapUser(row: UserRow): UserRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    passwordHash: row.password_hash,
+    emailVerifiedAt: row.email_verified_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapWorkspace(row: WorkspaceRow): WorkspaceRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    businessType: row.business_type,
+    timezone: row.timezone,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapProfile(row: BusinessProfileRow): BusinessProfileRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    legalName: row.legal_name,
+    tradeName: row.trade_name,
+    gstin: row.gstin,
+    addressLine1: row.address_line1,
+    city: row.city,
+    state: row.state,
+    pincode: row.pincode,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class MySqlStore implements DataStore {
+  constructor(private readonly pool: Pool) {}
+
+  async ping(): Promise<boolean> {
+    await this.pool.query('SELECT 1');
+    return true;
+  }
+
+  async createUser(input: { id: string; name: string; email: string; passwordHash: string }): Promise<UserRecord> {
+    await this.pool.execute(
+      `INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, ?)`,
+      [input.id, input.name, input.email, input.passwordHash],
+    );
+    const created = await this.findUserById(input.id);
+    if (!created) throw new Error('Failed to retrieve created user');
+    return created;
+  }
+
+  async findUserByEmail(email: string): Promise<UserRecord | null> {
+    const [rows] = await this.pool.execute<UserRow[]>(
+      `SELECT id, name, email, password_hash, email_verified_at, created_at, updated_at
+       FROM users WHERE email = ? LIMIT 1`,
+      [email],
+    );
+    return rows[0] ? mapUser(rows[0]) : null;
+  }
+
+  async findUserById(id: string): Promise<UserRecord | null> {
+    const [rows] = await this.pool.execute<UserRow[]>(
+      `SELECT id, name, email, password_hash, email_verified_at, created_at, updated_at
+       FROM users WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    return rows[0] ? mapUser(rows[0]) : null;
+  }
+
+  async updateUserPassword(userId: string, passwordHash: string): Promise<void> {
+    await this.pool.execute(`UPDATE users SET password_hash = ? WHERE id = ?`, [passwordHash, userId]);
+  }
+
+  async createSession(input: { id: string; userId: string; tokenHash: string; expiresAt: Date }): Promise<SessionRecord> {
+    await this.pool.execute(
+      `INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
+      [input.id, input.userId, input.tokenHash, input.expiresAt],
+    );
+    const [rows] = await this.pool.execute<SessionRow[]>(
+      `SELECT id, user_id, token_hash, expires_at, revoked_at, created_at FROM sessions WHERE id = ? LIMIT 1`,
+      [input.id],
+    );
+    const row = rows[0];
+    return {
+      id: row.id,
+      userId: row.user_id,
+      tokenHash: row.token_hash,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at,
+      createdAt: row.created_at,
+    };
+  }
+
+  async findSessionByTokenHash(tokenHash: string): Promise<SessionRecord | null> {
+    const [rows] = await this.pool.execute<SessionRow[]>(
+      `SELECT id, user_id, token_hash, expires_at, revoked_at, created_at
+       FROM sessions WHERE token_hash = ? LIMIT 1`,
+      [tokenHash],
+    );
+    if (!rows[0]) return null;
+    const row = rows[0];
+    return {
+      id: row.id,
+      userId: row.user_id,
+      tokenHash: row.token_hash,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at,
+      createdAt: row.created_at,
+    };
+  }
+
+  async revokeSession(sessionId: string): Promise<void> {
+    await this.pool.execute(`UPDATE sessions SET revoked_at = CURRENT_TIMESTAMP(3) WHERE id = ?`, [sessionId]);
+  }
+
+  async revokeAllUserSessions(userId: string): Promise<void> {
+    await this.pool.execute(`UPDATE sessions SET revoked_at = CURRENT_TIMESTAMP(3) WHERE user_id = ? AND revoked_at IS NULL`, [userId]);
+  }
+
+  async createPasswordResetToken(input: { id: string; userId: string; tokenHash: string; expiresAt: Date }): Promise<void> {
+    await this.pool.execute(
+      `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
+      [input.id, input.userId, input.tokenHash, input.expiresAt],
+    );
+  }
+
+  async findPasswordResetToken(tokenHash: string): Promise<PasswordResetTokenRecord | null> {
+    const [rows] = await this.pool.execute<ResetRow[]>(
+      `SELECT id, user_id, token_hash, expires_at, used_at, created_at
+       FROM password_reset_tokens WHERE token_hash = ? LIMIT 1`,
+      [tokenHash],
+    );
+    if (!rows[0]) return null;
+    const row = rows[0];
+    return {
+      id: row.id,
+      userId: row.user_id,
+      tokenHash: row.token_hash,
+      expiresAt: row.expires_at,
+      usedAt: row.used_at,
+      createdAt: row.created_at,
+    };
+  }
+
+  async markPasswordResetTokenUsed(id: string): Promise<void> {
+    await this.pool.execute(`UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP(3) WHERE id = ?`, [id]);
+  }
+
+  async createWorkspaceWithOwner(input: {
+    workspaceId: string;
+    memberId: string;
+    ownerUserId: string;
+    name: string;
+    businessType: BusinessType;
+    timezone: string;
+  }): Promise<WorkspaceRecord> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        `INSERT INTO workspaces (id, name, business_type, timezone) VALUES (?, ?, ?, ?)`,
+        [input.workspaceId, input.name, input.businessType, input.timezone],
+      );
+      await conn.execute(
+        `INSERT INTO workspace_members (id, workspace_id, user_id, role, status) VALUES (?, ?, ?, 'owner', 'active')`,
+        [input.memberId, input.workspaceId, input.ownerUserId],
+      );
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+    const workspace = await this.findWorkspaceById(input.workspaceId);
+    if (!workspace) throw new Error('Failed to retrieve created workspace');
+    return workspace;
+  }
+
+  async listWorkspacesForUser(userId: string): Promise<WorkspaceWithRole[]> {
+    const [rows] = await this.pool.execute<WorkspaceWithRoleRow[]>(
+      `SELECT w.id, w.name, w.business_type, w.timezone, w.created_at, w.updated_at, wm.role, wm.status
+       FROM workspaces w
+       INNER JOIN workspace_members wm ON wm.workspace_id = w.id
+       WHERE wm.user_id = ? AND wm.status = 'active'
+       ORDER BY w.created_at DESC`,
+      [userId],
+    );
+    return rows.map((row) => ({
+      ...mapWorkspace(row),
+      role: row.role,
+      status: row.status,
+    }));
+  }
+
+  async findWorkspaceById(workspaceId: string): Promise<WorkspaceRecord | null> {
+    const [rows] = await this.pool.execute<WorkspaceRow[]>(
+      `SELECT id, name, business_type, timezone, created_at, updated_at FROM workspaces WHERE id = ? LIMIT 1`,
+      [workspaceId],
+    );
+    return rows[0] ? mapWorkspace(rows[0]) : null;
+  }
+
+  async findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRecord | null> {
+    const [rows] = await this.pool.execute<MemberRow[]>(
+      `SELECT id, workspace_id, user_id, role, status, created_at
+       FROM workspace_members WHERE workspace_id = ? AND user_id = ? LIMIT 1`,
+      [workspaceId, userId],
+    );
+    if (!rows[0]) return null;
+    const row = rows[0];
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      userId: row.user_id,
+      role: row.role,
+      status: row.status,
+      createdAt: row.created_at,
+    };
+  }
+
+  async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberDetail[]> {
+    const [rows] = await this.pool.execute<MemberDetailRow[]>(
+      `SELECT wm.id, wm.workspace_id, wm.user_id, wm.role, wm.status, wm.created_at,
+              u.name AS user_name, u.email AS user_email
+       FROM workspace_members wm
+       INNER JOIN users u ON u.id = wm.user_id
+       WHERE wm.workspace_id = ?
+       ORDER BY wm.created_at ASC`,
+      [workspaceId],
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      workspaceId: row.workspace_id,
+      userId: row.user_id,
+      role: row.role,
+      status: row.status,
+      createdAt: row.created_at,
+      userName: row.user_name,
+      userEmail: row.user_email,
+    }));
+  }
+
+  async addWorkspaceMember(input: {
+    id: string;
+    workspaceId: string;
+    userId: string;
+    role: WorkspaceRole;
+    status: MemberStatus;
+  }): Promise<WorkspaceMemberRecord> {
+    await this.pool.execute(
+      `INSERT INTO workspace_members (id, workspace_id, user_id, role, status) VALUES (?, ?, ?, ?, ?)`,
+      [input.id, input.workspaceId, input.userId, input.role, input.status],
+    );
+    const created = await this.findWorkspaceMember(input.workspaceId, input.userId);
+    if (!created) throw new Error('Failed to retrieve added member');
+    return created;
+  }
+
+  async updateWorkspaceMemberRole(workspaceId: string, memberUserId: string, role: WorkspaceRole): Promise<boolean> {
+    const [result] = await this.pool.execute(
+      `UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ?`,
+      [role, workspaceId, memberUserId],
+    );
+    return (result as { affectedRows: number }).affectedRows > 0;
+  }
+
+  async removeWorkspaceMember(workspaceId: string, memberUserId: string): Promise<boolean> {
+    const [result] = await this.pool.execute(
+      `DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
+      [workspaceId, memberUserId],
+    );
+    return (result as { affectedRows: number }).affectedRows > 0;
+  }
+
+  async getBusinessProfile(workspaceId: string): Promise<BusinessProfileRecord | null> {
+    const [rows] = await this.pool.execute<BusinessProfileRow[]>(
+      `SELECT id, workspace_id, legal_name, trade_name, gstin, address_line1, city, state, pincode, created_at, updated_at
+       FROM business_profiles WHERE workspace_id = ? LIMIT 1`,
+      [workspaceId],
+    );
+    return rows[0] ? mapProfile(rows[0]) : null;
+  }
+
+  async upsertBusinessProfile(input: {
+    id: string;
+    workspaceId: string;
+    legalName: string;
+    tradeName: string | null;
+    gstin: string | null;
+    addressLine1: string | null;
+    city: string | null;
+    state: string | null;
+    pincode: string | null;
+  }): Promise<BusinessProfileRecord> {
+    await this.pool.execute(
+      `INSERT INTO business_profiles (id, workspace_id, legal_name, trade_name, gstin, address_line1, city, state, pincode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         legal_name = VALUES(legal_name),
+         trade_name = VALUES(trade_name),
+         gstin = VALUES(gstin),
+         address_line1 = VALUES(address_line1),
+         city = VALUES(city),
+         state = VALUES(state),
+         pincode = VALUES(pincode)`,
+      [
+        input.id,
+        input.workspaceId,
+        input.legalName,
+        input.tradeName,
+        input.gstin,
+        input.addressLine1,
+        input.city,
+        input.state,
+        input.pincode,
+      ],
+    );
+    const profile = await this.getBusinessProfile(input.workspaceId);
+    if (!profile) throw new Error('Failed to retrieve business profile');
+    return profile;
+  }
+
+  async createAuditLog(input: {
+    id: string;
+    workspaceId: string | null;
+    actorUserId: string | null;
+    action: string;
+    entityType: string;
+    entityId: string;
+    metadataJson: Record<string, unknown> | null;
+  }): Promise<AuditLogRecord> {
+    const metadataStr = input.metadataJson ? JSON.stringify(input.metadataJson) : null;
+    await this.pool.execute(
+      `INSERT INTO audit_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [input.id, input.workspaceId, input.actorUserId, input.action, input.entityType, input.entityId, metadataStr],
+    );
+    return {
+      id: input.id,
+      workspaceId: input.workspaceId,
+      actorUserId: input.actorUserId,
+      action: input.action,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      metadataJson: input.metadataJson,
+      createdAt: new Date(),
+    };
+  }
+
+  async listWorkspaceAuditLogs(workspaceId: string, limit = 50): Promise<AuditLogRecord[]> {
+    const safeLimit = Math.min(Math.max(1, limit), 200);
+    const [rows] = await this.pool.execute<AuditLogRow[]>(
+      `SELECT id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata_json, created_at
+       FROM audit_logs
+       WHERE workspace_id = ?
+       ORDER BY created_at DESC
+       LIMIT ?`,
+      [workspaceId, safeLimit],
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      workspaceId: row.workspace_id,
+      actorUserId: row.actor_user_id,
+      action: row.action,
+      entityType: row.entity_type,
+      entityId: row.entity_id,
+      metadataJson:
+        typeof row.metadata_json === 'string'
+          ? (JSON.parse(row.metadata_json) as Record<string, unknown>)
+          : row.metadata_json,
+      createdAt: row.created_at,
+    }));
+  }
+}
