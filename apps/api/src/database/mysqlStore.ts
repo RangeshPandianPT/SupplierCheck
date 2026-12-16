@@ -1,10 +1,23 @@
 import type { Pool, RowDataPacket } from 'mysql2/promise';
-import type { BusinessType, MemberStatus, WorkspaceRole } from '@supplier-check/shared';
+import type {
+  BusinessType,
+  MemberStatus,
+  NormalisedGstData,
+  PartyType,
+  RiskIndicatorEvidence,
+  RiskSeverity,
+  VerificationStatus,
+  WorkspaceRole,
+} from '@supplier-check/shared';
 import type {
   AuditLogRecord,
   BusinessProfileRecord,
+  CounterpartyRecord,
+  CounterpartyWithLatestCheck,
   DataStore,
+  GstCheckRecord,
   PasswordResetTokenRecord,
+  RiskIndicatorRecord,
   SessionRecord,
   UserRecord,
   WorkspaceMemberDetail,
@@ -92,6 +105,99 @@ interface AuditLogRow extends RowDataPacket {
   entity_id: string;
   metadata_json: string | Record<string, unknown> | null;
   created_at: Date;
+}
+
+interface CounterpartyRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  legal_name: string;
+  trade_name: string | null;
+  gstin: string;
+  party_type: PartyType;
+  contact_name: string | null;
+  email: string | null;
+  phone: string | null;
+  notes: string | null;
+  archived_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface GstCheckRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  counterparty_id: string;
+  provider: string;
+  provider_reference: string | null;
+  verification_status: VerificationStatus;
+  normalised_data_json: string | NormalisedGstData | null;
+  checked_at: Date;
+  expires_at: Date | null;
+  created_by: string;
+}
+
+interface RiskIndicatorRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  gst_check_id: string;
+  code: string;
+  severity: RiskSeverity;
+  explanation: string;
+  evidence_json: string | RiskIndicatorEvidence;
+  created_at: Date;
+}
+
+function mapCounterparty(row: CounterpartyRow): CounterpartyRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    legalName: row.legal_name,
+    tradeName: row.trade_name,
+    gstin: row.gstin,
+    partyType: row.party_type,
+    contactName: row.contact_name,
+    email: row.email,
+    phone: row.phone,
+    notes: row.notes,
+    archivedAt: row.archived_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapRiskIndicator(row: RiskIndicatorRow): RiskIndicatorRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    gstCheckId: row.gst_check_id,
+    code: row.code,
+    severity: row.severity,
+    explanation: row.explanation,
+    evidenceJson:
+      typeof row.evidence_json === 'string'
+        ? (JSON.parse(row.evidence_json) as RiskIndicatorEvidence)
+        : row.evidence_json,
+    createdAt: row.created_at,
+  };
+}
+
+function mapGstCheck(row: GstCheckRow, indicators: RiskIndicatorRecord[]): GstCheckRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    counterpartyId: row.counterparty_id,
+    provider: row.provider,
+    providerReference: row.provider_reference,
+    verificationStatus: row.verification_status,
+    normalisedDataJson:
+      typeof row.normalised_data_json === 'string'
+        ? (JSON.parse(row.normalised_data_json) as NormalisedGstData)
+        : row.normalised_data_json,
+    checkedAt: row.checked_at,
+    expiresAt: row.expires_at,
+    createdBy: row.created_by,
+    indicators,
+  };
 }
 
 function mapUser(row: UserRow): UserRecord {
@@ -473,5 +579,266 @@ export class MySqlStore implements DataStore {
           : row.metadata_json,
       createdAt: row.created_at,
     }));
+  }
+
+  async createCounterparty(input: {
+    id: string;
+    workspaceId: string;
+    legalName: string;
+    tradeName: string | null;
+    gstin: string;
+    partyType: PartyType;
+    contactName: string | null;
+    email: string | null;
+    phone: string | null;
+    notes: string | null;
+  }): Promise<CounterpartyRecord> {
+    await this.pool.execute(
+      `INSERT INTO counterparties (id, workspace_id, legal_name, trade_name, gstin, party_type, contact_name, email, phone, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.id,
+        input.workspaceId,
+        input.legalName,
+        input.tradeName,
+        input.gstin,
+        input.partyType,
+        input.contactName,
+        input.email,
+        input.phone,
+        input.notes,
+      ],
+    );
+    const created = await this.findCounterpartyById(input.workspaceId, input.id);
+    if (!created) throw new Error('Failed to retrieve created counterparty');
+    return created;
+  }
+
+  async findCounterpartyById(workspaceId: string, counterpartyId: string): Promise<CounterpartyRecord | null> {
+    const [rows] = await this.pool.execute<CounterpartyRow[]>(
+      `SELECT id, workspace_id, legal_name, trade_name, gstin, party_type, contact_name, email, phone, notes, archived_at, created_at, updated_at
+       FROM counterparties WHERE workspace_id = ? AND id = ? LIMIT 1`,
+      [workspaceId, counterpartyId],
+    );
+    return rows[0] ? mapCounterparty(rows[0]) : null;
+  }
+
+  async findCounterpartyByGstin(workspaceId: string, gstin: string): Promise<CounterpartyRecord | null> {
+    const [rows] = await this.pool.execute<CounterpartyRow[]>(
+      `SELECT id, workspace_id, legal_name, trade_name, gstin, party_type, contact_name, email, phone, notes, archived_at, created_at, updated_at
+       FROM counterparties WHERE workspace_id = ? AND gstin = ? LIMIT 1`,
+      [workspaceId, gstin],
+    );
+    return rows[0] ? mapCounterparty(rows[0]) : null;
+  }
+
+  async listCounterparties(
+    workspaceId: string,
+    filters?: { search?: string; partyType?: PartyType; includeArchived?: boolean },
+  ): Promise<CounterpartyWithLatestCheck[]> {
+    const conditions: string[] = ['workspace_id = ?'];
+    const params: Array<string | number | null> = [workspaceId];
+
+    if (!filters?.includeArchived) {
+      conditions.push('archived_at IS NULL');
+    }
+    if (filters?.partyType) {
+      conditions.push('(party_type = ? OR party_type = ?)');
+      params.push(filters.partyType, 'both');
+    }
+    if (filters?.search?.trim()) {
+      const like = `%${filters.search.trim()}%`;
+      conditions.push('(legal_name LIKE ? OR trade_name LIKE ? OR gstin LIKE ?)');
+      params.push(like, like, like);
+    }
+
+    const [rows] = await this.pool.execute<CounterpartyRow[]>(
+      `SELECT id, workspace_id, legal_name, trade_name, gstin, party_type, contact_name, email, phone, notes, archived_at, created_at, updated_at
+       FROM counterparties
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY updated_at DESC`,
+      params,
+    );
+
+    const results: CounterpartyWithLatestCheck[] = [];
+    for (const row of rows) {
+      const cp = mapCounterparty(row);
+      const latestCheck = await this.findLatestGstCheck(workspaceId, cp.id);
+      results.push({ ...cp, latestCheck });
+    }
+    return results;
+  }
+
+  async updateCounterparty(
+    workspaceId: string,
+    counterpartyId: string,
+    patch: {
+      legalName?: string;
+      tradeName?: string | null;
+      partyType?: PartyType;
+      contactName?: string | null;
+      email?: string | null;
+      phone?: string | null;
+      notes?: string | null;
+    },
+  ): Promise<CounterpartyRecord | null> {
+    const sets: string[] = [];
+    const params: Array<string | number | null> = [];
+
+    if (patch.legalName !== undefined) {
+      sets.push('legal_name = ?');
+      params.push(patch.legalName);
+    }
+    if (patch.tradeName !== undefined) {
+      sets.push('trade_name = ?');
+      params.push(patch.tradeName);
+    }
+    if (patch.partyType !== undefined) {
+      sets.push('party_type = ?');
+      params.push(patch.partyType);
+    }
+    if (patch.contactName !== undefined) {
+      sets.push('contact_name = ?');
+      params.push(patch.contactName);
+    }
+    if (patch.email !== undefined) {
+      sets.push('email = ?');
+      params.push(patch.email);
+    }
+    if (patch.phone !== undefined) {
+      sets.push('phone = ?');
+      params.push(patch.phone);
+    }
+    if (patch.notes !== undefined) {
+      sets.push('notes = ?');
+      params.push(patch.notes);
+    }
+
+    if (sets.length > 0) {
+      params.push(workspaceId, counterpartyId);
+      await this.pool.execute(
+        `UPDATE counterparties SET ${sets.join(', ')} WHERE workspace_id = ? AND id = ?`,
+        params,
+      );
+    }
+
+    return this.findCounterpartyById(workspaceId, counterpartyId);
+  }
+
+  async archiveCounterparty(workspaceId: string, counterpartyId: string): Promise<boolean> {
+    const [result] = await this.pool.execute(
+      `UPDATE counterparties SET archived_at = CURRENT_TIMESTAMP(3) WHERE workspace_id = ? AND id = ? AND archived_at IS NULL`,
+      [workspaceId, counterpartyId],
+    );
+    return (result as { affectedRows: number }).affectedRows > 0;
+  }
+
+  async createGstCheckWithIndicators(
+    check: {
+      id: string;
+      workspaceId: string;
+      counterpartyId: string;
+      provider: string;
+      providerReference: string | null;
+      verificationStatus: VerificationStatus;
+      normalisedDataJson: NormalisedGstData | null;
+      checkedAt: Date;
+      expiresAt: Date | null;
+      createdBy: string;
+    },
+    indicators: Array<{
+      id: string;
+      workspaceId: string;
+      gstCheckId: string;
+      code: string;
+      severity: RiskSeverity;
+      explanation: string;
+      evidenceJson: RiskIndicatorEvidence;
+    }>,
+  ): Promise<GstCheckRecord> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        `INSERT INTO gst_checks (id, workspace_id, counterparty_id, provider, provider_reference, verification_status, normalised_data_json, checked_at, expires_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          check.id,
+          check.workspaceId,
+          check.counterpartyId,
+          check.provider,
+          check.providerReference,
+          check.verificationStatus,
+          check.normalisedDataJson ? JSON.stringify(check.normalisedDataJson) : null,
+          check.checkedAt,
+          check.expiresAt,
+          check.createdBy,
+        ],
+      );
+
+      for (const ind of indicators) {
+        await conn.execute(
+          `INSERT INTO risk_indicators (id, workspace_id, gst_check_id, code, severity, explanation, evidence_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            ind.id,
+            ind.workspaceId,
+            ind.gstCheckId,
+            ind.code,
+            ind.severity,
+            ind.explanation,
+            JSON.stringify(ind.evidenceJson),
+          ],
+        );
+      }
+
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    const checks = await this.listGstChecksForCounterparty(check.workspaceId, check.counterpartyId);
+    const created = checks.find((c) => c.id === check.id);
+    if (!created) throw new Error('Failed to retrieve created GST check');
+    return created;
+  }
+
+  async listGstChecksForCounterparty(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord[]> {
+    const [checkRows] = await this.pool.execute<GstCheckRow[]>(
+      `SELECT id, workspace_id, counterparty_id, provider, provider_reference, verification_status, normalised_data_json, checked_at, expires_at, created_by
+       FROM gst_checks
+       WHERE workspace_id = ? AND counterparty_id = ?
+       ORDER BY checked_at DESC`,
+      [workspaceId, counterpartyId],
+    );
+
+    if (checkRows.length === 0) return [];
+
+    const checkIds = checkRows.map((c) => c.id);
+    const placeholders = checkIds.map(() => '?').join(', ');
+    const [indRows] = await this.pool.execute<RiskIndicatorRow[]>(
+      `SELECT id, workspace_id, gst_check_id, code, severity, explanation, evidence_json, created_at
+       FROM risk_indicators
+       WHERE workspace_id = ? AND gst_check_id IN (${placeholders})`,
+      [workspaceId, ...checkIds],
+    );
+
+    const byCheck = new Map<string, RiskIndicatorRecord[]>();
+    for (const row of indRows) {
+      const mapped = mapRiskIndicator(row);
+      const list = byCheck.get(mapped.gstCheckId) ?? [];
+      list.push(mapped);
+      byCheck.set(mapped.gstCheckId, list);
+    }
+
+    return checkRows.map((row) => mapGstCheck(row, byCheck.get(row.id) ?? []));
+  }
+
+  async findLatestGstCheck(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord | null> {
+    const list = await this.listGstChecksForCounterparty(workspaceId, counterpartyId);
+    return list[0] ?? null;
   }
 }
