@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams } from 'react-router-dom';
+import { Link, NavLink, Outlet, useParams } from 'react-router-dom';
 import { apiFetch } from '../../lib/api';
 import { useAuth } from '../auth/AuthContext';
 
@@ -19,7 +19,7 @@ interface WorkspaceDetailResponse {
 
 export function WorkspaceShell() {
   const { workspaceId } = useParams<{ workspaceId: string }>();
-  const { logout } = useAuth();
+  const { user, logout } = useAuth();
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['workspace', workspaceId],
@@ -41,39 +41,96 @@ export function WorkspaceShell() {
   }
 
   return (
-    <div className="container">
-      <header
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          paddingBottom: 16,
-          borderBottom: '1px solid var(--border)',
-          marginBottom: 24,
-        }}
-      >
-        <div>
-          <h1 style={{ margin: 0, fontSize: 20 }}>{data.workspace.name}</h1>
-          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-            Role: <span className="badge">{data.currentRole}</span> · {data.workspace.timezone}
-          </span>
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <div className="brand-mark">SC</div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15, color: '#fff' }}>Supplier Check</div>
+            <div style={{ fontSize: 11.5, color: '#94a3b8' }}>MSME Credit &amp; Dues</div>
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 12 }}>
-          <Link className="btn btn-secondary" to="/workspaces">
+
+        <nav className="nav-list" aria-label="Workspace navigation">
+          <NavLink
+            end
+            to={`/workspaces/${workspaceId}`}
+            className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
+          >
+            Overview
+          </NavLink>
+          <NavLink
+            to={`/workspaces/${workspaceId}/counterparties`}
+            className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
+          >
+            Counterparties &amp; GST
+          </NavLink>
+        </nav>
+
+        <div style={{ borderTop: '1px solid #1e293b', paddingTop: 14, fontSize: 12.5, color: '#94a3b8' }}>
+          <div style={{ color: '#e2e8f0', fontWeight: 600 }}>{user?.name}</div>
+          <div style={{ marginBottom: 10 }}>{user?.email}</div>
+          <Link to="/workspaces" style={{ color: '#93c5fd', fontSize: 12.5 }}>
             Switch workspace
           </Link>
-          <button className="btn btn-secondary" onClick={logout}>
+        </div>
+      </aside>
+
+      <div className="main-area">
+        <header className="topbar">
+          <div>
+            <strong style={{ fontSize: 15 }}>{data.workspace.name}</strong>
+            <span style={{ marginLeft: 10 }} className="badge">
+              {data.currentRole}
+            </span>
+          </div>
+          <button className="btn btn-secondary btn-sm" onClick={logout}>
             Sign out
           </button>
-        </div>
-      </header>
+        </header>
 
-      <div className="card">
-        <h2 style={{ marginTop: 0, fontSize: 16 }}>Phase 2 Foundation Active</h2>
-        <p style={{ color: 'var(--text-muted)', marginBottom: 0 }}>
-          Workspace tenant isolation and RBAC are active. Counterparties, GST verification (Phase 3),
-          invoices (Phase 4), and email reminders (Phase 5) will plug into this shell.
-        </p>
+        <main className="page-content">
+          <Outlet context={{ workspace: data.workspace, currentRole: data.currentRole }} />
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export function WorkspaceOverview() {
+  const { workspaceId } = useParams<{ workspaceId: string }>();
+
+  return (
+    <div>
+      <h1 style={{ margin: '0 0 6px', fontSize: 22 }}>Workspace Overview</h1>
+      <p style={{ color: 'var(--text-muted)', marginTop: 0, marginBottom: 22, fontSize: 14 }}>
+        Verify buyers and suppliers before extending credit, then track invoices and payment follow-ups.
+      </p>
+
+      <div className="kpi-grid">
+        <div className="card">
+          <h2 style={{ margin: '0 0 8px', fontSize: 16 }}>1. Counterparty &amp; GST Checks</h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: 13.5, margin: '0 0 14px' }}>
+            Add buyers or suppliers by GSTIN and inspect registration status, filing frequency, and risk indicators.
+          </p>
+          <Link className="btn btn-primary btn-sm" to={`/workspaces/${workspaceId}/counterparties`}>
+            Open Counterparties →
+          </Link>
+        </div>
+
+        <div className="card">
+          <h2 style={{ margin: '0 0 8px', fontSize: 16 }}>2. Invoices &amp; Receivables</h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: 13.5, margin: 0 }}>
+            Scheduled for Phase 4: manual invoice entry, CSV import preview, partial payments, and ageing buckets.
+          </p>
+        </div>
+
+        <div className="card">
+          <h2 style={{ margin: '0 0 8px', fontSize: 16 }}>3. Approved Reminders</h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: 13.5, margin: 0 }}>
+            Scheduled for Phase 5: factual email templates with human review before every outbound send.
+          </p>
+        </div>
       </div>
     </div>
   );
