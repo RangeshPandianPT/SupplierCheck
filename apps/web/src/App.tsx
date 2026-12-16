@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useOutletContext } from 'react-router-dom';
 import { AuthProvider, useAuth } from './features/auth/AuthContext';
 import { AuthPage } from './features/auth/AuthPage';
+import { CounterpartiesView } from './features/counterparties/CounterpartiesView';
+import { CounterpartyDetailView } from './features/counterparties/CounterpartyDetailView';
 import { WorkspaceSetupPage } from './features/workspaces/WorkspaceSetupPage';
-import { WorkspaceShell } from './features/workspaces/WorkspaceShell';
+import { WorkspaceOverview, WorkspaceShell } from './features/workspaces/WorkspaceShell';
 
 const queryClient = new QueryClient();
 
@@ -12,6 +14,11 @@ function ProtectedRoute({ children }: { children: JSX.Element }) {
   if (isLoading) return <div className="container">Checking session...</div>;
   if (!user) return <Navigate to="/login" replace />;
   return children;
+}
+
+function CounterpartiesRoute() {
+  const { currentRole } = useOutletContext<{ currentRole: string }>();
+  return <CounterpartiesView currentRole={currentRole} />;
 }
 
 function AppRoutes() {
@@ -39,7 +46,11 @@ function AppRoutes() {
             <WorkspaceShell />
           </ProtectedRoute>
         }
-      />
+      >
+        <Route index element={<WorkspaceOverview />} />
+        <Route path="counterparties" element={<CounterpartiesRoute />} />
+        <Route path="counterparties/:counterpartyId" element={<CounterpartyDetailView />} />
+      </Route>
       <Route path="*" element={<Navigate to={user ? '/workspaces' : '/login'} replace />} />
     </Routes>
   );
