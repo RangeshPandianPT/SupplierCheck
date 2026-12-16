@@ -26,4 +26,8 @@ export const AUDIT_ACTIONS = {
   MEMBER_ADDED: 'workspace.member_added',
   MEMBER_ROLE_UPDATED: 'workspace.member_role_updated',
   MEMBER_REMOVED: 'workspace.member_removed',
+  COUNTERPARTY_CREATED: 'counterparty.created',
+  COUNTERPARTY_UPDATED: 'counterparty.updated',
+  COUNTERPARTY_ARCHIVED: 'counterparty.archived',
+  GST_CHECK_RUN: 'gst_check.run',
 } as const;
