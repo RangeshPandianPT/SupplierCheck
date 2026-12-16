@@ -1,9 +1,22 @@
-import type { BusinessType, MemberStatus, WorkspaceRole } from '@supplier-check/shared';
+import type {
+  BusinessType,
+  MemberStatus,
+  NormalisedGstData,
+  PartyType,
+  RiskIndicatorEvidence,
+  RiskSeverity,
+  VerificationStatus,
+  WorkspaceRole,
+} from '@supplier-check/shared';
 import type {
   AuditLogRecord,
   BusinessProfileRecord,
+  CounterpartyRecord,
+  CounterpartyWithLatestCheck,
   DataStore,
+  GstCheckRecord,
   PasswordResetTokenRecord,
+  RiskIndicatorRecord,
   SessionRecord,
   UserRecord,
   WorkspaceMemberDetail,
@@ -20,6 +33,9 @@ export class MemoryStore implements DataStore {
   private members = new Map<string, WorkspaceMemberRecord>();
   private profiles = new Map<string, BusinessProfileRecord>();
   private auditLogs: AuditLogRecord[] = [];
+  private counterparties = new Map<string, CounterpartyRecord>();
+  private gstChecks = new Map<string, GstCheckRecord>();
+  private riskIndicators = new Map<string, RiskIndicatorRecord>();
 
   async ping(): Promise<boolean> {
     return true;
@@ -266,5 +282,149 @@ export class MemoryStore implements DataStore {
 
   async listWorkspaceAuditLogs(workspaceId: string, limit = 50): Promise<AuditLogRecord[]> {
     return this.auditLogs.filter((l) => l.workspaceId === workspaceId).slice(0, limit);
+  }
+
+  async createCounterparty(input: {
+    id: string;
+    workspaceId: string;
+    legalName: string;
+    tradeName: string | null;
+    gstin: string;
+    partyType: PartyType;
+    contactName: string | null;
+    email: string | null;
+    phone: string | null;
+    notes: string | null;
+  }): Promise<CounterpartyRecord> {
+    const now = new Date();
+    const record: CounterpartyRecord = {
+      ...input,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.counterparties.set(record.id, record);
+    return record;
+  }
+
+  async findCounterpartyById(workspaceId: string, counterpartyId: string): Promise<CounterpartyRecord | null> {
+    const cp = this.counterparties.get(counterpartyId);
+    if (!cp || cp.workspaceId !== workspaceId) return null;
+    return cp;
+  }
+
+  async findCounterpartyByGstin(workspaceId: string, gstin: string): Promise<CounterpartyRecord | null> {
+    for (const cp of this.counterparties.values()) {
+      if (cp.workspaceId === workspaceId && cp.gstin === gstin) return cp;
+    }
+    return null;
+  }
+
+  async listCounterparties(
+    workspaceId: string,
+    filters?: { search?: string; partyType?: PartyType; includeArchived?: boolean },
+  ): Promise<CounterpartyWithLatestCheck[]> {
+    const q = filters?.search?.trim().toLowerCase();
+    const items: CounterpartyWithLatestCheck[] = [];
+    for (const cp of this.counterparties.values()) {
+      if (cp.workspaceId !== workspaceId) continue;
+      if (!filters?.includeArchived && cp.archivedAt !== null) continue;
+      if (filters?.partyType && cp.partyType !== filters.partyType && cp.partyType !== 'both') continue;
+      if (q) {
+        const matches =
+          cp.legalName.toLowerCase().includes(q) ||
+          (cp.tradeName?.toLowerCase().includes(q) ?? false) ||
+          cp.gstin.toLowerCase().includes(q);
+        if (!matches) continue;
+      }
+      const latestCheck = await this.findLatestGstCheck(workspaceId, cp.id);
+      items.push({ ...cp, latestCheck });
+    }
+    return items.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+  }
+
+  async updateCounterparty(
+    workspaceId: string,
+    counterpartyId: string,
+    patch: {
+      legalName?: string;
+      tradeName?: string | null;
+      partyType?: PartyType;
+      contactName?: string | null;
+      email?: string | null;
+      phone?: string | null;
+      notes?: string | null;
+    },
+  ): Promise<CounterpartyRecord | null> {
+    const cp = await this.findCounterpartyById(workspaceId, counterpartyId);
+    if (!cp) return null;
+    if (patch.legalName !== undefined) cp.legalName = patch.legalName;
+    if (patch.tradeName !== undefined) cp.tradeName = patch.tradeName;
+    if (patch.partyType !== undefined) cp.partyType = patch.partyType;
+    if (patch.contactName !== undefined) cp.contactName = patch.contactName;
+    if (patch.email !== undefined) cp.email = patch.email;
+    if (patch.phone !== undefined) cp.phone = patch.phone;
+    if (patch.notes !== undefined) cp.notes = patch.notes;
+    cp.updatedAt = new Date();
+    return cp;
+  }
+
+  async archiveCounterparty(workspaceId: string, counterpartyId: string): Promise<boolean> {
+    const cp = await this.findCounterpartyById(workspaceId, counterpartyId);
+    if (!cp) return false;
+    cp.archivedAt = new Date();
+    cp.updatedAt = new Date();
+    return true;
+  }
+
+  async createGstCheckWithIndicators(
+    check: {
+      id: string;
+      workspaceId: string;
+      counterpartyId: string;
+      provider: string;
+      providerReference: string | null;
+      verificationStatus: VerificationStatus;
+      normalisedDataJson: NormalisedGstData | null;
+      checkedAt: Date;
+      expiresAt: Date | null;
+      createdBy: string;
+    },
+    indicators: Array<{
+      id: string;
+      workspaceId: string;
+      gstCheckId: string;
+      code: string;
+      severity: RiskSeverity;
+      explanation: string;
+      evidenceJson: RiskIndicatorEvidence;
+    }>,
+  ): Promise<GstCheckRecord> {
+    const createdIndicators: RiskIndicatorRecord[] = indicators.map((ind) => {
+      const rec: RiskIndicatorRecord = { ...ind, createdAt: new Date() };
+      this.riskIndicators.set(rec.id, rec);
+      return rec;
+    });
+    const record: GstCheckRecord = { ...check, indicators: createdIndicators };
+    this.gstChecks.set(record.id, record);
+    return record;
+  }
+
+  async listGstChecksForCounterparty(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord[]> {
+    const results: GstCheckRecord[] = [];
+    for (const check of this.gstChecks.values()) {
+      if (check.workspaceId === workspaceId && check.counterpartyId === counterpartyId) {
+        const indicators = Array.from(this.riskIndicators.values()).filter(
+          (i) => i.workspaceId === workspaceId && i.gstCheckId === check.id,
+        );
+        results.push({ ...check, indicators });
+      }
+    }
+    return results.sort((a, b) => b.checkedAt.getTime() - a.checkedAt.getTime());
+  }
+
+  async findLatestGstCheck(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord | null> {
+    const list = await this.listGstChecksForCounterparty(workspaceId, counterpartyId);
+    return list[0] ?? null;
   }
 }
