@@ -13,10 +13,16 @@ import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { AuthService } from './modules/auth/auth.service.js';
 import { createWorkspacesRouter } from './modules/workspaces/workspaces.routes.js';
 import { WorkspacesService } from './modules/workspaces/workspaces.service.js';
+import { createCounterpartiesRouter } from './modules/counterparties/counterparties.routes.js';
+import { CounterpartiesService } from './modules/counterparties/counterparties.service.js';
+import { GstService } from './modules/gst/gst.service.js';
+import { DevMockGstProvider } from './providers/gst/devMockGstProvider.js';
+import type { GstProvider } from './providers/gst/gstProvider.js';
 
 export interface CreateAppOptions {
   config: AppConfig;
   store: DataStore;
+  gstProvider?: GstProvider;
   enableRateLimit?: boolean;
   onResetTokenCreated?: (email: string, rawToken: string) => void;
 }
@@ -51,6 +57,9 @@ export function createApp(options: CreateAppOptions): Express {
     onResetTokenCreated: options.onResetTokenCreated,
   });
   const workspacesService = new WorkspacesService(store, auditService);
+  const counterpartiesService = new CounterpartiesService(store, auditService);
+  const gstProvider = options.gstProvider ?? new DevMockGstProvider();
+  const gstService = new GstService(store, gstProvider, auditService);
 
   const requireAuth = createRequireAuth(store, config.SESSION_COOKIE_NAME);
   const requireWorkspaceRole = (roles: Parameters<typeof createRequireWorkspaceRole>[1]) =>
@@ -72,6 +81,14 @@ export function createApp(options: CreateAppOptions): Express {
   app.use(
     '/api/v1/workspaces',
     createWorkspacesRouter(workspacesService, auditService, {
+      requireAuth,
+      requireWorkspaceRole,
+    }),
+  );
+
+  app.use(
+    '/api/v1/workspaces/:workspaceId/counterparties',
+    createCounterpartiesRouter(counterpartiesService, gstService, {
       requireAuth,
       requireWorkspaceRole,
     }),
