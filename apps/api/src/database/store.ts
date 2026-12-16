@@ -1,4 +1,13 @@
-import type { BusinessType, MemberStatus, WorkspaceRole } from '@supplier-check/shared';
+import type {
+  BusinessType,
+  MemberStatus,
+  NormalisedGstData,
+  PartyType,
+  RiskIndicatorEvidence,
+  RiskSeverity,
+  VerificationStatus,
+  WorkspaceRole,
+} from '@supplier-check/shared';
 
 export interface UserRecord {
   id: string;
@@ -81,6 +90,51 @@ export interface AuditLogRecord {
   createdAt: Date;
 }
 
+export interface CounterpartyRecord {
+  id: string;
+  workspaceId: string;
+  legalName: string;
+  tradeName: string | null;
+  gstin: string;
+  partyType: PartyType;
+  contactName: string | null;
+  email: string | null;
+  phone: string | null;
+  notes: string | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface RiskIndicatorRecord {
+  id: string;
+  workspaceId: string;
+  gstCheckId: string;
+  code: string;
+  severity: RiskSeverity;
+  explanation: string;
+  evidenceJson: RiskIndicatorEvidence;
+  createdAt: Date;
+}
+
+export interface GstCheckRecord {
+  id: string;
+  workspaceId: string;
+  counterpartyId: string;
+  provider: string;
+  providerReference: string | null;
+  verificationStatus: VerificationStatus;
+  normalisedDataJson: NormalisedGstData | null;
+  checkedAt: Date;
+  expiresAt: Date | null;
+  createdBy: string;
+  indicators?: RiskIndicatorRecord[];
+}
+
+export interface CounterpartyWithLatestCheck extends CounterpartyRecord {
+  latestCheck: GstCheckRecord | null;
+}
+
 export interface DataStore {
   ping(): Promise<boolean>;
 
@@ -149,4 +203,65 @@ export interface DataStore {
     metadataJson: Record<string, unknown> | null;
   }): Promise<AuditLogRecord>;
   listWorkspaceAuditLogs(workspaceId: string, limit?: number): Promise<AuditLogRecord[]>;
+
+  // Counterparties (strictly workspace-scoped)
+  createCounterparty(input: {
+    id: string;
+    workspaceId: string;
+    legalName: string;
+    tradeName: string | null;
+    gstin: string;
+    partyType: PartyType;
+    contactName: string | null;
+    email: string | null;
+    phone: string | null;
+    notes: string | null;
+  }): Promise<CounterpartyRecord>;
+  findCounterpartyById(workspaceId: string, counterpartyId: string): Promise<CounterpartyRecord | null>;
+  findCounterpartyByGstin(workspaceId: string, gstin: string): Promise<CounterpartyRecord | null>;
+  listCounterparties(
+    workspaceId: string,
+    filters?: { search?: string; partyType?: PartyType; includeArchived?: boolean },
+  ): Promise<CounterpartyWithLatestCheck[]>;
+  updateCounterparty(
+    workspaceId: string,
+    counterpartyId: string,
+    patch: {
+      legalName?: string;
+      tradeName?: string | null;
+      partyType?: PartyType;
+      contactName?: string | null;
+      email?: string | null;
+      phone?: string | null;
+      notes?: string | null;
+    },
+  ): Promise<CounterpartyRecord | null>;
+  archiveCounterparty(workspaceId: string, counterpartyId: string): Promise<boolean>;
+
+  // GST checks & risk indicators (strictly workspace-scoped)
+  createGstCheckWithIndicators(
+    check: {
+      id: string;
+      workspaceId: string;
+      counterpartyId: string;
+      provider: string;
+      providerReference: string | null;
+      verificationStatus: VerificationStatus;
+      normalisedDataJson: NormalisedGstData | null;
+      checkedAt: Date;
+      expiresAt: Date | null;
+      createdBy: string;
+    },
+    indicators: Array<{
+      id: string;
+      workspaceId: string;
+      gstCheckId: string;
+      code: string;
+      severity: RiskSeverity;
+      explanation: string;
+      evidenceJson: RiskIndicatorEvidence;
+    }>,
+  ): Promise<GstCheckRecord>;
+  listGstChecksForCounterparty(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord[]>;
+  findLatestGstCheck(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord | null>;
 }
