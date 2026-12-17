@@ -1,5 +1,7 @@
 import type {
   BusinessType,
+  InvoiceStatus,
+  InvoiceStatusOverride,
   MemberStatus,
   NormalisedGstData,
   PartyType,
@@ -135,6 +137,44 @@ export interface CounterpartyWithLatestCheck extends CounterpartyRecord {
   latestCheck: GstCheckRecord | null;
 }
 
+export interface InvoiceRecord {
+  id: string;
+  workspaceId: string;
+  counterpartyId: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  dueDate: string;
+  currency: string;
+  subtotalAmount: number;
+  taxAmount: number;
+  totalAmount: number;
+  statusOverride: InvoiceStatusOverride;
+  notes: string | null;
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface PaymentRecord {
+  id: string;
+  workspaceId: string;
+  invoiceId: string;
+  amount: number;
+  paymentDate: string;
+  reference: string | null;
+  notes: string | null;
+  createdBy: string;
+  createdAt: Date;
+}
+
+export interface InvoiceSummary extends InvoiceRecord {
+  counterpartyName: string;
+  counterpartyGstin: string;
+  paidAmount: number;
+  balanceAmount: number;
+  status: InvoiceStatus;
+}
+
 export interface DataStore {
   ping(): Promise<boolean>;
 
@@ -264,4 +304,61 @@ export interface DataStore {
   ): Promise<GstCheckRecord>;
   listGstChecksForCounterparty(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord[]>;
   findLatestGstCheck(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord | null>;
+
+  // Invoices & payments (strictly workspace-scoped)
+  createInvoice(input: {
+    id: string;
+    workspaceId: string;
+    counterpartyId: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    dueDate: string;
+    currency: string;
+    subtotalAmount: number;
+    taxAmount: number;
+    totalAmount: number;
+    statusOverride: InvoiceStatusOverride;
+    notes: string | null;
+    createdBy: string;
+  }): Promise<InvoiceRecord>;
+  createInvoicesBatch(
+    items: Array<{
+      id: string;
+      workspaceId: string;
+      counterpartyId: string;
+      invoiceNumber: string;
+      invoiceDate: string;
+      dueDate: string;
+      currency: string;
+      subtotalAmount: number;
+      taxAmount: number;
+      totalAmount: number;
+      statusOverride: InvoiceStatusOverride;
+      notes: string | null;
+      createdBy: string;
+    }>,
+  ): Promise<InvoiceRecord[]>;
+  findInvoiceById(workspaceId: string, invoiceId: string): Promise<InvoiceSummary | null>;
+  findInvoiceByNumber(
+    workspaceId: string,
+    counterpartyId: string,
+    invoiceNumber: string,
+  ): Promise<InvoiceRecord | null>;
+  listInvoices(workspaceId: string): Promise<InvoiceSummary[]>;
+  updateInvoice(
+    workspaceId: string,
+    invoiceId: string,
+    patch: { dueDate?: string; notes?: string | null; statusOverride?: InvoiceStatusOverride },
+  ): Promise<InvoiceSummary | null>;
+  recordPayment(input: {
+    id: string;
+    workspaceId: string;
+    invoiceId: string;
+    amount: number;
+    paymentDate: string;
+    reference: string | null;
+    notes: string | null;
+    createdBy: string;
+  }): Promise<PaymentRecord>;
+  listPaymentsForInvoice(workspaceId: string, invoiceId: string): Promise<PaymentRecord[]>;
 }
