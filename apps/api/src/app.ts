@@ -15,7 +15,11 @@ import { createWorkspacesRouter } from './modules/workspaces/workspaces.routes.j
 import { WorkspacesService } from './modules/workspaces/workspaces.service.js';
 import { createCounterpartiesRouter } from './modules/counterparties/counterparties.routes.js';
 import { CounterpartiesService } from './modules/counterparties/counterparties.service.js';
+import { createDashboardRouter } from './modules/dashboard/dashboard.routes.js';
+import { DashboardService } from './modules/dashboard/dashboard.service.js';
 import { GstService } from './modules/gst/gst.service.js';
+import { createInvoicesRouter } from './modules/invoices/invoices.routes.js';
+import { InvoicesService } from './modules/invoices/invoices.service.js';
 import { DevMockGstProvider } from './providers/gst/devMockGstProvider.js';
 import type { GstProvider } from './providers/gst/gstProvider.js';
 
@@ -60,6 +64,8 @@ export function createApp(options: CreateAppOptions): Express {
   const counterpartiesService = new CounterpartiesService(store, auditService);
   const gstProvider = options.gstProvider ?? new DevMockGstProvider();
   const gstService = new GstService(store, gstProvider, auditService);
+  const invoicesService = new InvoicesService(store, auditService);
+  const dashboardService = new DashboardService(store);
 
   const requireAuth = createRequireAuth(store, config.SESSION_COOKIE_NAME);
   const requireWorkspaceRole = (roles: Parameters<typeof createRequireWorkspaceRole>[1]) =>
@@ -89,6 +95,22 @@ export function createApp(options: CreateAppOptions): Express {
   app.use(
     '/api/v1/workspaces/:workspaceId/counterparties',
     createCounterpartiesRouter(counterpartiesService, gstService, {
+      requireAuth,
+      requireWorkspaceRole,
+    }),
+  );
+
+  app.use(
+    '/api/v1/workspaces/:workspaceId/invoices',
+    createInvoicesRouter(invoicesService, {
+      requireAuth,
+      requireWorkspaceRole,
+    }),
+  );
+
+  app.use(
+    '/api/v1/workspaces/:workspaceId/dashboard',
+    createDashboardRouter(dashboardService, {
       requireAuth,
       requireWorkspaceRole,
     }),
