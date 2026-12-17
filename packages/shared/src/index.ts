@@ -4,3 +4,4 @@ export * from './schemas/auth.js';
 export * from './schemas/workspace.js';
 export * from './schemas/counterparty.js';
 export * from './schemas/gst.js';
+export * from './schemas/invoice.js';
