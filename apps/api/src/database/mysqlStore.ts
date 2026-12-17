@@ -1,13 +1,15 @@
 import type { Pool, RowDataPacket } from 'mysql2/promise';
-import type {
-  BusinessType,
-  MemberStatus,
-  NormalisedGstData,
-  PartyType,
-  RiskIndicatorEvidence,
-  RiskSeverity,
-  VerificationStatus,
-  WorkspaceRole,
+import {
+  deriveInvoiceStatus,
+  type BusinessType,
+  type InvoiceStatusOverride,
+  type MemberStatus,
+  type NormalisedGstData,
+  type PartyType,
+  type RiskIndicatorEvidence,
+  type RiskSeverity,
+  type VerificationStatus,
+  type WorkspaceRole,
 } from '@supplier-check/shared';
 import type {
   AuditLogRecord,
@@ -16,7 +18,10 @@ import type {
   CounterpartyWithLatestCheck,
   DataStore,
   GstCheckRecord,
+  InvoiceRecord,
+  InvoiceSummary,
   PasswordResetTokenRecord,
+  PaymentRecord,
   RiskIndicatorRecord,
   SessionRecord,
   UserRecord,
@@ -145,6 +150,78 @@ interface RiskIndicatorRow extends RowDataPacket {
   explanation: string;
   evidence_json: string | RiskIndicatorEvidence;
   created_at: Date;
+}
+
+interface InvoiceSummaryRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  counterparty_id: string;
+  invoice_number: string;
+  invoice_date: Date | string;
+  due_date: Date | string;
+  currency: string;
+  subtotal_amount: string | number;
+  tax_amount: string | number;
+  total_amount: string | number;
+  status_override: InvoiceStatusOverride;
+  notes: string | null;
+  created_by: string;
+  created_at: Date;
+  updated_at: Date;
+  counterparty_name: string;
+  counterparty_gstin: string;
+  paid_amount: string | number;
+}
+
+interface PaymentRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  invoice_id: string;
+  amount: string | number;
+  payment_date: Date | string;
+  reference: string | null;
+  notes: string | null;
+  created_by: string;
+  created_at: Date;
+}
+
+function toIsoDate(val: Date | string): string {
+  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  return String(val).slice(0, 10);
+}
+
+function mapInvoiceSummary(row: InvoiceSummaryRow): InvoiceSummary {
+  const totalAmount = Number(row.total_amount);
+  const paidAmount = Math.round(Number(row.paid_amount ?? 0) * 100) / 100;
+  const balanceAmount = Math.max(0, Math.round((totalAmount - paidAmount) * 100) / 100);
+  const dueDate = toIsoDate(row.due_date);
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    counterpartyId: row.counterparty_id,
+    invoiceNumber: row.invoice_number,
+    invoiceDate: toIsoDate(row.invoice_date),
+    dueDate,
+    currency: row.currency,
+    subtotalAmount: Number(row.subtotal_amount),
+    taxAmount: Number(row.tax_amount),
+    totalAmount,
+    statusOverride: row.status_override,
+    notes: row.notes,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    counterpartyName: row.counterparty_name,
+    counterpartyGstin: row.counterparty_gstin,
+    paidAmount,
+    balanceAmount,
+    status: deriveInvoiceStatus({
+      statusOverride: row.status_override,
+      totalAmount,
+      paidAmount,
+      dueDate,
+    }),
+  };
 }
 
 function mapCounterparty(row: CounterpartyRow): CounterpartyRecord {
@@ -840,5 +917,223 @@ export class MySqlStore implements DataStore {
   async findLatestGstCheck(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord | null> {
     const list = await this.listGstChecksForCounterparty(workspaceId, counterpartyId);
     return list[0] ?? null;
+  }
+
+  async createInvoice(input: {
+    id: string;
+    workspaceId: string;
+    counterpartyId: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    dueDate: string;
+    currency: string;
+    subtotalAmount: number;
+    taxAmount: number;
+    totalAmount: number;
+    statusOverride: InvoiceStatusOverride;
+    notes: string | null;
+    createdBy: string;
+  }): Promise<InvoiceRecord> {
+    await this.pool.execute(
+      `INSERT INTO invoices (id, workspace_id, counterparty_id, invoice_number, invoice_date, due_date, currency, subtotal_amount, tax_amount, total_amount, status_override, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.id,
+        input.workspaceId,
+        input.counterpartyId,
+        input.invoiceNumber,
+        input.invoiceDate,
+        input.dueDate,
+        input.currency,
+        input.subtotalAmount,
+        input.taxAmount,
+        input.totalAmount,
+        input.statusOverride,
+        input.notes,
+        input.createdBy,
+      ],
+    );
+    const created = await this.findInvoiceById(input.workspaceId, input.id);
+    if (!created) throw new Error('Failed to retrieve created invoice');
+    return created;
+  }
+
+  async createInvoicesBatch(
+    items: Array<{
+      id: string;
+      workspaceId: string;
+      counterpartyId: string;
+      invoiceNumber: string;
+      invoiceDate: string;
+      dueDate: string;
+      currency: string;
+      subtotalAmount: number;
+      taxAmount: number;
+      totalAmount: number;
+      statusOverride: InvoiceStatusOverride;
+      notes: string | null;
+      createdBy: string;
+    }>,
+  ): Promise<InvoiceRecord[]> {
+    if (items.length === 0) return [];
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      for (const input of items) {
+        await conn.execute(
+          `INSERT INTO invoices (id, workspace_id, counterparty_id, invoice_number, invoice_date, due_date, currency, subtotal_amount, tax_amount, total_amount, status_override, notes, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            input.id,
+            input.workspaceId,
+            input.counterpartyId,
+            input.invoiceNumber,
+            input.invoiceDate,
+            input.dueDate,
+            input.currency,
+            input.subtotalAmount,
+            input.taxAmount,
+            input.totalAmount,
+            input.statusOverride,
+            input.notes,
+            input.createdBy,
+          ],
+        );
+      }
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+    const created: InvoiceRecord[] = [];
+    for (const item of items) {
+      const rec = await this.findInvoiceById(item.workspaceId, item.id);
+      if (rec) created.push(rec);
+    }
+    return created;
+  }
+
+  async findInvoiceById(workspaceId: string, invoiceId: string): Promise<InvoiceSummary | null> {
+    const [rows] = await this.pool.execute<InvoiceSummaryRow[]>(
+      `SELECT i.*, c.legal_name AS counterparty_name, c.gstin AS counterparty_gstin,
+              COALESCE(SUM(p.amount), 0) AS paid_amount
+       FROM invoices i
+       INNER JOIN counterparties c ON c.id = i.counterparty_id
+       LEFT JOIN payments p ON p.invoice_id = i.id AND p.workspace_id = i.workspace_id
+       WHERE i.workspace_id = ? AND i.id = ?
+       GROUP BY i.id, c.legal_name, c.gstin
+       LIMIT 1`,
+      [workspaceId, invoiceId],
+    );
+    return rows[0] ? mapInvoiceSummary(rows[0]) : null;
+  }
+
+  async findInvoiceByNumber(
+    workspaceId: string,
+    counterpartyId: string,
+    invoiceNumber: string,
+  ): Promise<InvoiceRecord | null> {
+    const [rows] = await this.pool.execute<InvoiceSummaryRow[]>(
+      `SELECT i.*, '' AS counterparty_name, '' AS counterparty_gstin, 0 AS paid_amount
+       FROM invoices i
+       WHERE i.workspace_id = ? AND i.counterparty_id = ? AND LOWER(i.invoice_number) = LOWER(?)
+       LIMIT 1`,
+      [workspaceId, counterpartyId, invoiceNumber.trim()],
+    );
+    return rows[0] ? mapInvoiceSummary(rows[0]) : null;
+  }
+
+  async listInvoices(workspaceId: string): Promise<InvoiceSummary[]> {
+    const [rows] = await this.pool.execute<InvoiceSummaryRow[]>(
+      `SELECT i.*, c.legal_name AS counterparty_name, c.gstin AS counterparty_gstin,
+              COALESCE(SUM(p.amount), 0) AS paid_amount
+       FROM invoices i
+       INNER JOIN counterparties c ON c.id = i.counterparty_id
+       LEFT JOIN payments p ON p.invoice_id = i.id AND p.workspace_id = i.workspace_id
+       WHERE i.workspace_id = ?
+       GROUP BY i.id, c.legal_name, c.gstin
+       ORDER BY i.due_date ASC`,
+      [workspaceId],
+    );
+    return rows.map(mapInvoiceSummary);
+  }
+
+  async updateInvoice(
+    workspaceId: string,
+    invoiceId: string,
+    patch: { dueDate?: string; notes?: string | null; statusOverride?: InvoiceStatusOverride },
+  ): Promise<InvoiceSummary | null> {
+    const sets: string[] = [];
+    const params: Array<string | null> = [];
+    if (patch.dueDate !== undefined) {
+      sets.push('due_date = ?');
+      params.push(patch.dueDate);
+    }
+    if (patch.notes !== undefined) {
+      sets.push('notes = ?');
+      params.push(patch.notes);
+    }
+    if (patch.statusOverride !== undefined) {
+      sets.push('status_override = ?');
+      params.push(patch.statusOverride);
+    }
+    if (sets.length > 0) {
+      params.push(workspaceId, invoiceId);
+      await this.pool.execute(
+        `UPDATE invoices SET ${sets.join(', ')} WHERE workspace_id = ? AND id = ?`,
+        params,
+      );
+    }
+    return this.findInvoiceById(workspaceId, invoiceId);
+  }
+
+  async recordPayment(input: {
+    id: string;
+    workspaceId: string;
+    invoiceId: string;
+    amount: number;
+    paymentDate: string;
+    reference: string | null;
+    notes: string | null;
+    createdBy: string;
+  }): Promise<PaymentRecord> {
+    await this.pool.execute(
+      `INSERT INTO payments (id, workspace_id, invoice_id, amount, payment_date, reference, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.id,
+        input.workspaceId,
+        input.invoiceId,
+        input.amount,
+        input.paymentDate,
+        input.reference,
+        input.notes,
+        input.createdBy,
+      ],
+    );
+    return { ...input, createdAt: new Date() };
+  }
+
+  async listPaymentsForInvoice(workspaceId: string, invoiceId: string): Promise<PaymentRecord[]> {
+    const [rows] = await this.pool.execute<PaymentRow[]>(
+      `SELECT id, workspace_id, invoice_id, amount, payment_date, reference, notes, created_by, created_at
+       FROM payments
+       WHERE workspace_id = ? AND invoice_id = ?
+       ORDER BY payment_date DESC`,
+      [workspaceId, invoiceId],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      invoiceId: r.invoice_id,
+      amount: Number(r.amount),
+      paymentDate: toIsoDate(r.payment_date),
+      reference: r.reference,
+      notes: r.notes,
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+    }));
   }
 }
