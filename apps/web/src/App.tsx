@@ -4,6 +4,8 @@ import { AuthProvider, useAuth } from './features/auth/AuthContext';
 import { AuthPage } from './features/auth/AuthPage';
 import { CounterpartiesView } from './features/counterparties/CounterpartiesView';
 import { CounterpartyDetailView } from './features/counterparties/CounterpartyDetailView';
+import { InvoiceDetailView } from './features/invoices/InvoiceDetailView';
+import { InvoicesView } from './features/invoices/InvoicesView';
 import { WorkspaceSetupPage } from './features/workspaces/WorkspaceSetupPage';
 import { WorkspaceOverview, WorkspaceShell } from './features/workspaces/WorkspaceShell';
 
@@ -19,6 +21,11 @@ function ProtectedRoute({ children }: { children: JSX.Element }) {
 function CounterpartiesRoute() {
   const { currentRole } = useOutletContext<{ currentRole: string }>();
   return <CounterpartiesView currentRole={currentRole} />;
+}
+
+function InvoiceDetailRoute() {
+  const { currentRole } = useOutletContext<{ currentRole: string }>();
+  return <InvoiceDetailView currentRole={currentRole} />;
 }
 
 function AppRoutes() {
@@ -50,6 +57,8 @@ function AppRoutes() {
         <Route index element={<WorkspaceOverview />} />
         <Route path="counterparties" element={<CounterpartiesRoute />} />
         <Route path="counterparties/:counterpartyId" element={<CounterpartyDetailView />} />
+        <Route path="invoices" element={<InvoicesView />} />
+        <Route path="invoices/:invoiceId" element={<InvoiceDetailRoute />} />
       </Route>
       <Route path="*" element={<Navigate to={user ? '/workspaces' : '/login'} replace />} />
     </Routes>
