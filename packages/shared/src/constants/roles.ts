@@ -30,4 +30,9 @@ export const AUDIT_ACTIONS = {
   COUNTERPARTY_UPDATED: 'counterparty.updated',
   COUNTERPARTY_ARCHIVED: 'counterparty.archived',
   GST_CHECK_RUN: 'gst_check.run',
+  INVOICE_CREATED: 'invoice.created',
+  INVOICE_UPDATED: 'invoice.updated',
+  INVOICE_CANCELLED: 'invoice.cancelled',
+  INVOICES_IMPORTED: 'invoice.csv_imported',
+  PAYMENT_RECORDED: 'payment.recorded',
 } as const;
