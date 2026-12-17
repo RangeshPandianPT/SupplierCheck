@@ -1,12 +1,14 @@
-import type {
-  BusinessType,
-  MemberStatus,
-  NormalisedGstData,
-  PartyType,
-  RiskIndicatorEvidence,
-  RiskSeverity,
-  VerificationStatus,
-  WorkspaceRole,
+import {
+  deriveInvoiceStatus,
+  type BusinessType,
+  type InvoiceStatusOverride,
+  type MemberStatus,
+  type NormalisedGstData,
+  type PartyType,
+  type RiskIndicatorEvidence,
+  type RiskSeverity,
+  type VerificationStatus,
+  type WorkspaceRole,
 } from '@supplier-check/shared';
 import type {
   AuditLogRecord,
@@ -15,7 +17,10 @@ import type {
   CounterpartyWithLatestCheck,
   DataStore,
   GstCheckRecord,
+  InvoiceRecord,
+  InvoiceSummary,
   PasswordResetTokenRecord,
+  PaymentRecord,
   RiskIndicatorRecord,
   SessionRecord,
   UserRecord,
@@ -36,6 +41,8 @@ export class MemoryStore implements DataStore {
   private counterparties = new Map<string, CounterpartyRecord>();
   private gstChecks = new Map<string, GstCheckRecord>();
   private riskIndicators = new Map<string, RiskIndicatorRecord>();
+  private invoices = new Map<string, InvoiceRecord>();
+  private payments = new Map<string, PaymentRecord>();
 
   async ping(): Promise<boolean> {
     return true;
@@ -426,5 +433,149 @@ export class MemoryStore implements DataStore {
   async findLatestGstCheck(workspaceId: string, counterpartyId: string): Promise<GstCheckRecord | null> {
     const list = await this.listGstChecksForCounterparty(workspaceId, counterpartyId);
     return list[0] ?? null;
+  }
+
+  private toInvoiceSummary(inv: InvoiceRecord): InvoiceSummary {
+    const cp = this.counterparties.get(inv.counterpartyId);
+    let paidAmount = 0;
+    for (const p of this.payments.values()) {
+      if (p.workspaceId === inv.workspaceId && p.invoiceId === inv.id) {
+        paidAmount += p.amount;
+      }
+    }
+    paidAmount = Math.round(paidAmount * 100) / 100;
+    const balanceAmount = Math.max(0, Math.round((inv.totalAmount - paidAmount) * 100) / 100);
+    const status = deriveInvoiceStatus({
+      statusOverride: inv.statusOverride,
+      totalAmount: inv.totalAmount,
+      paidAmount,
+      dueDate: inv.dueDate,
+    });
+    return {
+      ...inv,
+      counterpartyName: cp?.legalName ?? 'Unknown Counterparty',
+      counterpartyGstin: cp?.gstin ?? '',
+      paidAmount,
+      balanceAmount,
+      status,
+    };
+  }
+
+  async createInvoice(input: {
+    id: string;
+    workspaceId: string;
+    counterpartyId: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    dueDate: string;
+    currency: string;
+    subtotalAmount: number;
+    taxAmount: number;
+    totalAmount: number;
+    statusOverride: InvoiceStatusOverride;
+    notes: string | null;
+    createdBy: string;
+  }): Promise<InvoiceRecord> {
+    const now = new Date();
+    const record: InvoiceRecord = { ...input, createdAt: now, updatedAt: now };
+    this.invoices.set(record.id, record);
+    return record;
+  }
+
+  async createInvoicesBatch(
+    items: Array<{
+      id: string;
+      workspaceId: string;
+      counterpartyId: string;
+      invoiceNumber: string;
+      invoiceDate: string;
+      dueDate: string;
+      currency: string;
+      subtotalAmount: number;
+      taxAmount: number;
+      totalAmount: number;
+      statusOverride: InvoiceStatusOverride;
+      notes: string | null;
+      createdBy: string;
+    }>,
+  ): Promise<InvoiceRecord[]> {
+    const created: InvoiceRecord[] = [];
+    for (const item of items) {
+      created.push(await this.createInvoice(item));
+    }
+    return created;
+  }
+
+  async findInvoiceById(workspaceId: string, invoiceId: string): Promise<InvoiceSummary | null> {
+    const inv = this.invoices.get(invoiceId);
+    if (!inv || inv.workspaceId !== workspaceId) return null;
+    return this.toInvoiceSummary(inv);
+  }
+
+  async findInvoiceByNumber(
+    workspaceId: string,
+    counterpartyId: string,
+    invoiceNumber: string,
+  ): Promise<InvoiceRecord | null> {
+    const normalized = invoiceNumber.trim().toLowerCase();
+    for (const inv of this.invoices.values()) {
+      if (
+        inv.workspaceId === workspaceId &&
+        inv.counterpartyId === counterpartyId &&
+        inv.invoiceNumber.trim().toLowerCase() === normalized
+      ) {
+        return inv;
+      }
+    }
+    return null;
+  }
+
+  async listInvoices(workspaceId: string): Promise<InvoiceSummary[]> {
+    const results: InvoiceSummary[] = [];
+    for (const inv of this.invoices.values()) {
+      if (inv.workspaceId === workspaceId) {
+        results.push(this.toInvoiceSummary(inv));
+      }
+    }
+    return results.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  }
+
+  async updateInvoice(
+    workspaceId: string,
+    invoiceId: string,
+    patch: { dueDate?: string; notes?: string | null; statusOverride?: InvoiceStatusOverride },
+  ): Promise<InvoiceSummary | null> {
+    const inv = this.invoices.get(invoiceId);
+    if (!inv || inv.workspaceId !== workspaceId) return null;
+    if (patch.dueDate !== undefined) inv.dueDate = patch.dueDate;
+    if (patch.notes !== undefined) inv.notes = patch.notes;
+    if (patch.statusOverride !== undefined) inv.statusOverride = patch.statusOverride;
+    inv.updatedAt = new Date();
+    return this.toInvoiceSummary(inv);
+  }
+
+  async recordPayment(input: {
+    id: string;
+    workspaceId: string;
+    invoiceId: string;
+    amount: number;
+    paymentDate: string;
+    reference: string | null;
+    notes: string | null;
+    createdBy: string;
+  }): Promise<PaymentRecord> {
+    const record: PaymentRecord = { ...input, createdAt: new Date() };
+    this.payments.set(record.id, record);
+    return record;
+  }
+
+  async listPaymentsForInvoice(workspaceId: string, invoiceId: string): Promise<PaymentRecord[]> {
+    const results: PaymentRecord[] = [];
+    for (const p of this.payments.values()) {
+      if (p.workspaceId === workspaceId && p.invoiceId === invoiceId) {
+        results.push(p);
+      }
+    }
+    return results.sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
   }
 }
