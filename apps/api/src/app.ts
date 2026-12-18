@@ -20,6 +20,10 @@ import { DashboardService } from './modules/dashboard/dashboard.service.js';
 import { GstService } from './modules/gst/gst.service.js';
 import { createInvoicesRouter } from './modules/invoices/invoices.routes.js';
 import { InvoicesService } from './modules/invoices/invoices.service.js';
+import { createRemindersRouter } from './modules/reminders/reminders.routes.js';
+import { RemindersService } from './modules/reminders/reminders.service.js';
+import { DevMockEmailProvider } from './providers/email/devMockEmailProvider.js';
+import type { EmailProvider } from './providers/email/emailProvider.js';
 import { DevMockGstProvider } from './providers/gst/devMockGstProvider.js';
 import type { GstProvider } from './providers/gst/gstProvider.js';
 
@@ -27,6 +31,7 @@ export interface CreateAppOptions {
   config: AppConfig;
   store: DataStore;
   gstProvider?: GstProvider;
+  emailProvider?: EmailProvider;
   enableRateLimit?: boolean;
   onResetTokenCreated?: (email: string, rawToken: string) => void;
 }
@@ -66,6 +71,8 @@ export function createApp(options: CreateAppOptions): Express {
   const gstService = new GstService(store, gstProvider, auditService);
   const invoicesService = new InvoicesService(store, auditService);
   const dashboardService = new DashboardService(store);
+  const emailProvider = options.emailProvider ?? new DevMockEmailProvider();
+  const remindersService = new RemindersService(store, emailProvider, auditService);
 
   const requireAuth = createRequireAuth(store, config.SESSION_COOKIE_NAME);
   const requireWorkspaceRole = (roles: Parameters<typeof createRequireWorkspaceRole>[1]) =>
@@ -111,6 +118,14 @@ export function createApp(options: CreateAppOptions): Express {
   app.use(
     '/api/v1/workspaces/:workspaceId/dashboard',
     createDashboardRouter(dashboardService, {
+      requireAuth,
+      requireWorkspaceRole,
+    }),
+  );
+
+  app.use(
+    '/api/v1/workspaces/:workspaceId',
+    createRemindersRouter(remindersService, {
       requireAuth,
       requireWorkspaceRole,
     }),
