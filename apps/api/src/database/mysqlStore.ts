@@ -2,10 +2,12 @@ import type { Pool, RowDataPacket } from 'mysql2/promise';
 import {
   deriveInvoiceStatus,
   type BusinessType,
+  type DeliveryStatus,
   type InvoiceStatusOverride,
   type MemberStatus,
   type NormalisedGstData,
   type PartyType,
+  type ReminderTemplateKey,
   type RiskIndicatorEvidence,
   type RiskSeverity,
   type VerificationStatus,
@@ -20,8 +22,11 @@ import type {
   GstCheckRecord,
   InvoiceRecord,
   InvoiceSummary,
+  NotificationPreferencesRecord,
   PasswordResetTokenRecord,
   PaymentRecord,
+  QuietHoursConfig,
+  ReminderRecord,
   RiskIndicatorRecord,
   SessionRecord,
   UserRecord,
@@ -183,6 +188,60 @@ interface PaymentRow extends RowDataPacket {
   notes: string | null;
   created_by: string;
   created_at: Date;
+}
+
+interface ReminderRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  invoice_id: string;
+  channel: 'email';
+  recipient: string;
+  template_key: ReminderTemplateKey;
+  subject: string;
+  message_body: string;
+  idempotency_key: string | null;
+  scheduled_at: Date | null;
+  approved_by: string | null;
+  approved_at: Date | null;
+  sent_at: Date | null;
+  provider_message_id: string | null;
+  delivery_status: DeliveryStatus;
+  error_code: string | null;
+  retry_count: number;
+  created_at: Date;
+}
+
+interface NotificationPrefsRow extends RowDataPacket {
+  id: string;
+  workspace_id: string;
+  email_enabled: number;
+  default_reminder_policy: 'manual_approval' | 'paused';
+  quiet_hours_json: string | QuietHoursConfig | null;
+  timezone: string;
+  updated_at: Date;
+}
+
+function mapReminder(row: ReminderRow): ReminderRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    invoiceId: row.invoice_id,
+    channel: row.channel,
+    recipient: row.recipient,
+    templateKey: row.template_key,
+    subject: row.subject,
+    messageBody: row.message_body,
+    idempotencyKey: row.idempotency_key,
+    scheduledAt: row.scheduled_at,
+    approvedBy: row.approved_by,
+    approvedAt: row.approved_at,
+    sentAt: row.sent_at,
+    providerMessageId: row.provider_message_id,
+    deliveryStatus: row.delivery_status,
+    errorCode: row.error_code,
+    retryCount: Number(row.retry_count),
+    createdAt: row.created_at,
+  };
 }
 
 function toIsoDate(val: Date | string): string {
@@ -1135,5 +1194,194 @@ export class MySqlStore implements DataStore {
       createdBy: r.created_by,
       createdAt: r.created_at,
     }));
+  }
+
+  async createReminderDraft(input: {
+    id: string;
+    workspaceId: string;
+    invoiceId: string;
+    recipient: string;
+    templateKey: ReminderTemplateKey;
+    subject: string;
+    messageBody: string;
+  }): Promise<ReminderRecord> {
+    await this.pool.execute(
+      `INSERT INTO reminders (id, workspace_id, invoice_id, channel, recipient, template_key, subject, message_body, delivery_status)
+       VALUES (?, ?, ?, 'email', ?, ?, ?, ?, 'draft')`,
+      [
+        input.id,
+        input.workspaceId,
+        input.invoiceId,
+        input.recipient,
+        input.templateKey,
+        input.subject,
+        input.messageBody,
+      ],
+    );
+    const created = await this.findReminderById(input.workspaceId, input.id);
+    if (!created) throw new Error('Failed to retrieve created reminder');
+    return created;
+  }
+
+  async findReminderById(workspaceId: string, reminderId: string): Promise<ReminderRecord | null> {
+    const [rows] = await this.pool.execute<ReminderRow[]>(
+      `SELECT * FROM reminders WHERE workspace_id = ? AND id = ? LIMIT 1`,
+      [workspaceId, reminderId],
+    );
+    return rows[0] ? mapReminder(rows[0]) : null;
+  }
+
+  async findReminderByIdempotencyKey(
+    workspaceId: string,
+    idempotencyKey: string,
+  ): Promise<ReminderRecord | null> {
+    const [rows] = await this.pool.execute<ReminderRow[]>(
+      `SELECT * FROM reminders WHERE workspace_id = ? AND idempotency_key = ? LIMIT 1`,
+      [workspaceId, idempotencyKey],
+    );
+    return rows[0] ? mapReminder(rows[0]) : null;
+  }
+
+  async listRemindersForWorkspace(workspaceId: string, limit = 50): Promise<ReminderRecord[]> {
+    const safeLimit = Math.min(Math.max(1, limit), 200);
+    const [rows] = await this.pool.execute<ReminderRow[]>(
+      `SELECT * FROM reminders WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?`,
+      [workspaceId, safeLimit],
+    );
+    return rows.map(mapReminder);
+  }
+
+  async listRemindersForInvoice(workspaceId: string, invoiceId: string): Promise<ReminderRecord[]> {
+    const [rows] = await this.pool.execute<ReminderRow[]>(
+      `SELECT * FROM reminders WHERE workspace_id = ? AND invoice_id = ? ORDER BY created_at DESC`,
+      [workspaceId, invoiceId],
+    );
+    return rows.map(mapReminder);
+  }
+
+  async updateReminderDelivery(
+    workspaceId: string,
+    reminderId: string,
+    patch: {
+      recipient?: string;
+      subject?: string;
+      messageBody?: string;
+      idempotencyKey?: string | null;
+      approvedBy?: string | null;
+      approvedAt?: Date | null;
+      sentAt?: Date | null;
+      providerMessageId?: string | null;
+      deliveryStatus?: DeliveryStatus;
+      errorCode?: string | null;
+      retryCount?: number;
+    },
+  ): Promise<ReminderRecord | null> {
+    const sets: string[] = [];
+    const params: Array<string | number | Date | null> = [];
+    if (patch.recipient !== undefined) {
+      sets.push('recipient = ?');
+      params.push(patch.recipient);
+    }
+    if (patch.subject !== undefined) {
+      sets.push('subject = ?');
+      params.push(patch.subject);
+    }
+    if (patch.messageBody !== undefined) {
+      sets.push('message_body = ?');
+      params.push(patch.messageBody);
+    }
+    if (patch.idempotencyKey !== undefined) {
+      sets.push('idempotency_key = ?');
+      params.push(patch.idempotencyKey);
+    }
+    if (patch.approvedBy !== undefined) {
+      sets.push('approved_by = ?');
+      params.push(patch.approvedBy);
+    }
+    if (patch.approvedAt !== undefined) {
+      sets.push('approved_at = ?');
+      params.push(patch.approvedAt);
+    }
+    if (patch.sentAt !== undefined) {
+      sets.push('sent_at = ?');
+      params.push(patch.sentAt);
+    }
+    if (patch.providerMessageId !== undefined) {
+      sets.push('provider_message_id = ?');
+      params.push(patch.providerMessageId);
+    }
+    if (patch.deliveryStatus !== undefined) {
+      sets.push('delivery_status = ?');
+      params.push(patch.deliveryStatus);
+    }
+    if (patch.errorCode !== undefined) {
+      sets.push('error_code = ?');
+      params.push(patch.errorCode);
+    }
+    if (patch.retryCount !== undefined) {
+      sets.push('retry_count = ?');
+      params.push(patch.retryCount);
+    }
+
+    if (sets.length > 0) {
+      params.push(workspaceId, reminderId);
+      await this.pool.execute(
+        `UPDATE reminders SET ${sets.join(', ')} WHERE workspace_id = ? AND id = ?`,
+        params,
+      );
+    }
+    return this.findReminderById(workspaceId, reminderId);
+  }
+
+  async getNotificationPreferences(workspaceId: string): Promise<NotificationPreferencesRecord | null> {
+    const [rows] = await this.pool.execute<NotificationPrefsRow[]>(
+      `SELECT * FROM notification_preferences WHERE workspace_id = ? LIMIT 1`,
+      [workspaceId],
+    );
+    if (!rows[0]) return null;
+    const row = rows[0];
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      emailEnabled: Boolean(row.email_enabled),
+      defaultReminderPolicy: row.default_reminder_policy,
+      quietHoursJson:
+        typeof row.quiet_hours_json === 'string'
+          ? (JSON.parse(row.quiet_hours_json) as QuietHoursConfig)
+          : row.quiet_hours_json,
+      timezone: row.timezone,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async upsertNotificationPreferences(input: {
+    id: string;
+    workspaceId: string;
+    emailEnabled: boolean;
+    defaultReminderPolicy: 'manual_approval' | 'paused';
+    quietHoursJson: QuietHoursConfig | null;
+    timezone: string;
+  }): Promise<NotificationPreferencesRecord> {
+    const quietStr = input.quietHoursJson ? JSON.stringify(input.quietHoursJson) : null;
+    await this.pool.execute(
+      `INSERT INTO notification_preferences (id, workspace_id, email_enabled, default_reminder_policy, quiet_hours_json, timezone)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         email_enabled = VALUES(email_enabled),
+         default_reminder_policy = VALUES(default_reminder_policy),
+         quiet_hours_json = VALUES(quiet_hours_json),
+         timezone = VALUES(timezone)`,
+      [
+        input.id,
+        input.workspaceId,
+        input.emailEnabled ? 1 : 0,
+        input.defaultReminderPolicy,
+        quietStr,
+        input.timezone,
+      ],
+    );
+    const prefs = await this.getNotificationPreferences(input.workspaceId);
+    if (!prefs) throw new Error('Failed to retrieve notification preferences');
+    return prefs;
   }
 }
