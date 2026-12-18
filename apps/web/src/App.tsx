@@ -6,6 +6,7 @@ import { CounterpartiesView } from './features/counterparties/CounterpartiesView
 import { CounterpartyDetailView } from './features/counterparties/CounterpartyDetailView';
 import { InvoiceDetailView } from './features/invoices/InvoiceDetailView';
 import { InvoicesView } from './features/invoices/InvoicesView';
+import { RemindersView } from './features/reminders/RemindersView';
 import { WorkspaceSetupPage } from './features/workspaces/WorkspaceSetupPage';
 import { WorkspaceOverview, WorkspaceShell } from './features/workspaces/WorkspaceShell';
 
@@ -26,6 +27,11 @@ function CounterpartiesRoute() {
 function InvoiceDetailRoute() {
   const { currentRole } = useOutletContext<{ currentRole: string }>();
   return <InvoiceDetailView currentRole={currentRole} />;
+}
+
+function RemindersRoute() {
+  const { currentRole } = useOutletContext<{ currentRole: string }>();
+  return <RemindersView currentRole={currentRole} />;
 }
 
 function AppRoutes() {
@@ -59,6 +65,7 @@ function AppRoutes() {
         <Route path="counterparties/:counterpartyId" element={<CounterpartyDetailView />} />
         <Route path="invoices" element={<InvoicesView />} />
         <Route path="invoices/:invoiceId" element={<InvoiceDetailRoute />} />
+        <Route path="reminders" element={<RemindersRoute />} />
       </Route>
       <Route path="*" element={<Navigate to={user ? '/workspaces' : '/login'} replace />} />
     </Routes>

@@ -72,6 +72,12 @@ export function WorkspaceShell() {
           >
             Invoices &amp; Dues
           </NavLink>
+          <NavLink
+            to={`/workspaces/${workspaceId}/reminders`}
+            className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
+          >
+            Reminders
+          </NavLink>
         </nav>
 
         <div style={{ borderTop: '1px solid #1e293b', paddingTop: 14, fontSize: 12.5, color: '#94a3b8' }}>
