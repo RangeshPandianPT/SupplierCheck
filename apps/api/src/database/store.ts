@@ -1,10 +1,12 @@
 import type {
   BusinessType,
+  DeliveryStatus,
   InvoiceStatus,
   InvoiceStatusOverride,
   MemberStatus,
   NormalisedGstData,
   PartyType,
+  ReminderTemplateKey,
   RiskIndicatorEvidence,
   RiskSeverity,
   VerificationStatus,
@@ -173,6 +175,43 @@ export interface InvoiceSummary extends InvoiceRecord {
   paidAmount: number;
   balanceAmount: number;
   status: InvoiceStatus;
+}
+
+export interface QuietHoursConfig {
+  enabled: boolean;
+  startHour: number;
+  endHour: number;
+}
+
+export interface ReminderRecord {
+  id: string;
+  workspaceId: string;
+  invoiceId: string;
+  channel: 'email';
+  recipient: string;
+  templateKey: ReminderTemplateKey;
+  subject: string;
+  messageBody: string;
+  idempotencyKey: string | null;
+  scheduledAt: Date | null;
+  approvedBy: string | null;
+  approvedAt: Date | null;
+  sentAt: Date | null;
+  providerMessageId: string | null;
+  deliveryStatus: DeliveryStatus;
+  errorCode: string | null;
+  retryCount: number;
+  createdAt: Date;
+}
+
+export interface NotificationPreferencesRecord {
+  id: string;
+  workspaceId: string;
+  emailEnabled: boolean;
+  defaultReminderPolicy: 'manual_approval' | 'paused';
+  quietHoursJson: QuietHoursConfig | null;
+  timezone: string;
+  updatedAt: Date;
 }
 
 export interface DataStore {
@@ -361,4 +400,46 @@ export interface DataStore {
     createdBy: string;
   }): Promise<PaymentRecord>;
   listPaymentsForInvoice(workspaceId: string, invoiceId: string): Promise<PaymentRecord[]>;
+
+  // Reminders & notification preferences (strictly workspace-scoped)
+  createReminderDraft(input: {
+    id: string;
+    workspaceId: string;
+    invoiceId: string;
+    recipient: string;
+    templateKey: ReminderTemplateKey;
+    subject: string;
+    messageBody: string;
+  }): Promise<ReminderRecord>;
+  findReminderById(workspaceId: string, reminderId: string): Promise<ReminderRecord | null>;
+  findReminderByIdempotencyKey(workspaceId: string, idempotencyKey: string): Promise<ReminderRecord | null>;
+  listRemindersForWorkspace(workspaceId: string, limit?: number): Promise<ReminderRecord[]>;
+  listRemindersForInvoice(workspaceId: string, invoiceId: string): Promise<ReminderRecord[]>;
+  updateReminderDelivery(
+    workspaceId: string,
+    reminderId: string,
+    patch: {
+      recipient?: string;
+      subject?: string;
+      messageBody?: string;
+      idempotencyKey?: string | null;
+      approvedBy?: string | null;
+      approvedAt?: Date | null;
+      sentAt?: Date | null;
+      providerMessageId?: string | null;
+      deliveryStatus?: DeliveryStatus;
+      errorCode?: string | null;
+      retryCount?: number;
+    },
+  ): Promise<ReminderRecord | null>;
+
+  getNotificationPreferences(workspaceId: string): Promise<NotificationPreferencesRecord | null>;
+  upsertNotificationPreferences(input: {
+    id: string;
+    workspaceId: string;
+    emailEnabled: boolean;
+    defaultReminderPolicy: 'manual_approval' | 'paused';
+    quietHoursJson: QuietHoursConfig | null;
+    timezone: string;
+  }): Promise<NotificationPreferencesRecord>;
 }
