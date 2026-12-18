@@ -1,10 +1,12 @@
 import {
   deriveInvoiceStatus,
   type BusinessType,
+  type DeliveryStatus,
   type InvoiceStatusOverride,
   type MemberStatus,
   type NormalisedGstData,
   type PartyType,
+  type ReminderTemplateKey,
   type RiskIndicatorEvidence,
   type RiskSeverity,
   type VerificationStatus,
@@ -19,8 +21,11 @@ import type {
   GstCheckRecord,
   InvoiceRecord,
   InvoiceSummary,
+  NotificationPreferencesRecord,
   PasswordResetTokenRecord,
   PaymentRecord,
+  QuietHoursConfig,
+  ReminderRecord,
   RiskIndicatorRecord,
   SessionRecord,
   UserRecord,
@@ -43,6 +48,8 @@ export class MemoryStore implements DataStore {
   private riskIndicators = new Map<string, RiskIndicatorRecord>();
   private invoices = new Map<string, InvoiceRecord>();
   private payments = new Map<string, PaymentRecord>();
+  private reminders = new Map<string, ReminderRecord>();
+  private notificationPrefs = new Map<string, NotificationPreferencesRecord>();
 
   async ping(): Promise<boolean> {
     return true;
@@ -577,5 +584,126 @@ export class MemoryStore implements DataStore {
       }
     }
     return results.sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
+  }
+
+  async createReminderDraft(input: {
+    id: string;
+    workspaceId: string;
+    invoiceId: string;
+    recipient: string;
+    templateKey: ReminderTemplateKey;
+    subject: string;
+    messageBody: string;
+  }): Promise<ReminderRecord> {
+    const record: ReminderRecord = {
+      id: input.id,
+      workspaceId: input.workspaceId,
+      invoiceId: input.invoiceId,
+      channel: 'email',
+      recipient: input.recipient,
+      templateKey: input.templateKey,
+      subject: input.subject,
+      messageBody: input.messageBody,
+      idempotencyKey: null,
+      scheduledAt: null,
+      approvedBy: null,
+      approvedAt: null,
+      sentAt: null,
+      providerMessageId: null,
+      deliveryStatus: 'draft',
+      errorCode: null,
+      retryCount: 0,
+      createdAt: new Date(),
+    };
+    this.reminders.set(record.id, record);
+    return record;
+  }
+
+  async findReminderById(workspaceId: string, reminderId: string): Promise<ReminderRecord | null> {
+    const r = this.reminders.get(reminderId);
+    if (!r || r.workspaceId !== workspaceId) return null;
+    return r;
+  }
+
+  async findReminderByIdempotencyKey(
+    workspaceId: string,
+    idempotencyKey: string,
+  ): Promise<ReminderRecord | null> {
+    for (const r of this.reminders.values()) {
+      if (r.workspaceId === workspaceId && r.idempotencyKey === idempotencyKey) return r;
+    }
+    return null;
+  }
+
+  async listRemindersForWorkspace(workspaceId: string, limit = 50): Promise<ReminderRecord[]> {
+    return Array.from(this.reminders.values())
+      .filter((r) => r.workspaceId === workspaceId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit);
+  }
+
+  async listRemindersForInvoice(workspaceId: string, invoiceId: string): Promise<ReminderRecord[]> {
+    return Array.from(this.reminders.values())
+      .filter((r) => r.workspaceId === workspaceId && r.invoiceId === invoiceId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  async updateReminderDelivery(
+    workspaceId: string,
+    reminderId: string,
+    patch: {
+      recipient?: string;
+      subject?: string;
+      messageBody?: string;
+      idempotencyKey?: string | null;
+      approvedBy?: string | null;
+      approvedAt?: Date | null;
+      sentAt?: Date | null;
+      providerMessageId?: string | null;
+      deliveryStatus?: DeliveryStatus;
+      errorCode?: string | null;
+      retryCount?: number;
+    },
+  ): Promise<ReminderRecord | null> {
+    const r = await this.findReminderById(workspaceId, reminderId);
+    if (!r) return null;
+    if (patch.recipient !== undefined) r.recipient = patch.recipient;
+    if (patch.subject !== undefined) r.subject = patch.subject;
+    if (patch.messageBody !== undefined) r.messageBody = patch.messageBody;
+    if (patch.idempotencyKey !== undefined) r.idempotencyKey = patch.idempotencyKey;
+    if (patch.approvedBy !== undefined) r.approvedBy = patch.approvedBy;
+    if (patch.approvedAt !== undefined) r.approvedAt = patch.approvedAt;
+    if (patch.sentAt !== undefined) r.sentAt = patch.sentAt;
+    if (patch.providerMessageId !== undefined) r.providerMessageId = patch.providerMessageId;
+    if (patch.deliveryStatus !== undefined) r.deliveryStatus = patch.deliveryStatus;
+    if (patch.errorCode !== undefined) r.errorCode = patch.errorCode;
+    if (patch.retryCount !== undefined) r.retryCount = patch.retryCount;
+    return r;
+  }
+
+  async getNotificationPreferences(workspaceId: string): Promise<NotificationPreferencesRecord | null> {
+    return this.notificationPrefs.get(workspaceId) ?? null;
+  }
+
+  async upsertNotificationPreferences(input: {
+    id: string;
+    workspaceId: string;
+    emailEnabled: boolean;
+    defaultReminderPolicy: 'manual_approval' | 'paused';
+    quietHoursJson: QuietHoursConfig | null;
+    timezone: string;
+  }): Promise<NotificationPreferencesRecord> {
+    const existing = this.notificationPrefs.get(input.workspaceId);
+    const record: NotificationPreferencesRecord = {
+      id: existing?.id ?? input.id,
+      workspaceId: input.workspaceId,
+      emailEnabled: input.emailEnabled,
+      defaultReminderPolicy: input.defaultReminderPolicy,
+      quietHoursJson: input.quietHoursJson,
+      timezone: input.timezone,
+      updatedAt: new Date(),
+    };
+    this.notificationPrefs.set(input.workspaceId, record);
+    return record;
   }
 }
