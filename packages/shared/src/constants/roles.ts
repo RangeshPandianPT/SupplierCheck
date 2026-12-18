@@ -35,4 +35,8 @@ export const AUDIT_ACTIONS = {
   INVOICE_CANCELLED: 'invoice.cancelled',
   INVOICES_IMPORTED: 'invoice.csv_imported',
   PAYMENT_RECORDED: 'payment.recorded',
+  REMINDER_DRAFTED: 'reminder.drafted',
+  REMINDER_SENT: 'reminder.sent',
+  REMINDER_FAILED: 'reminder.failed',
+  NOTIFICATION_PREFS_UPDATED: 'notification_preferences.updated',
 } as const;
