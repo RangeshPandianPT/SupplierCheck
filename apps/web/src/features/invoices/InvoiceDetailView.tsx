@@ -1,10 +1,27 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
-import type { InvoiceStatus } from '@supplier-check/shared';
+import {
+  REMINDER_TEMPLATE_KEYS,
+  type DeliveryStatus,
+  type InvoiceStatus,
+  type ReminderTemplateKey,
+} from '@supplier-check/shared';
 import { apiFetch, ApiClientError } from '../../lib/api';
 import { formatMoney, formatShortDate } from '../../lib/format';
 import { InvoiceStatusPill } from './InvoicesView';
+
+interface ReminderItem {
+  id: string;
+  recipient: string;
+  templateKey: ReminderTemplateKey;
+  subject: string;
+  messageBody: string;
+  deliveryStatus: DeliveryStatus;
+  errorCode: string | null;
+  sentAt: string | null;
+  createdAt: string;
+}
 
 interface PaymentItem {
   id: string;
@@ -47,6 +64,26 @@ export function InvoiceDetailView({ currentRole }: { currentRole: string }) {
   const [notes, setNotes] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Reminder modal state
+  const [showRemind, setShowRemind] = useState(false);
+  const [templateKey, setTemplateKey] = useState<ReminderTemplateKey>('overdue_followup');
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [remRecipient, setRemRecipient] = useState('');
+  const [remSubject, setRemSubject] = useState('');
+  const [remBody, setRemBody] = useState('');
+  const [remIdempotencyKey, setRemIdempotencyKey] = useState('');
+  const [remErr, setRemErr] = useState<string | null>(null);
+  const [remBusy, setRemBusy] = useState(false);
+
+  const { data: remData } = useQuery({
+    queryKey: ['invoice-reminders', workspaceId, invoiceId],
+    queryFn: () =>
+      apiFetch<{ reminders: ReminderItem[] }>(
+        `/workspaces/${workspaceId}/invoices/${invoiceId}/reminders`,
+      ),
+    enabled: Boolean(workspaceId && invoiceId),
+  });
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['invoice', workspaceId, invoiceId],
@@ -96,6 +133,58 @@ export function InvoiceDetailView({ currentRole }: { currentRole: string }) {
     }
   }
 
+  async function handleGenerateDraft(selectedTemplate: ReminderTemplateKey) {
+    setRemErr(null);
+    setRemBusy(true);
+    try {
+      const res = await apiFetch<{ reminder: ReminderItem }>(
+        `/workspaces/${workspaceId}/invoices/${invoiceId}/reminders/draft`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            templateKey: selectedTemplate,
+            recipient: remRecipient || undefined,
+          }),
+        },
+      );
+      setDraftId(res.reminder.id);
+      setRemRecipient(res.reminder.recipient);
+      setRemSubject(res.reminder.subject);
+      setRemBody(res.reminder.messageBody);
+      setRemIdempotencyKey(crypto.randomUUID());
+    } catch (e2) {
+      setRemErr(e2 instanceof ApiClientError ? e2.message : 'Unable to draft reminder');
+    } finally {
+      setRemBusy(false);
+    }
+  }
+
+  async function handleApproveSend(e: FormEvent) {
+    e.preventDefault();
+    if (!draftId) return;
+    setRemErr(null);
+    setRemBusy(true);
+    try {
+      await apiFetch(`/workspaces/${workspaceId}/reminders/${draftId}/approve-send`, {
+        method: 'POST',
+        body: JSON.stringify({
+          recipient: remRecipient,
+          subject: remSubject,
+          messageBody: remBody,
+          idempotencyKey: remIdempotencyKey,
+        }),
+      });
+      await queryClient.invalidateQueries({ queryKey: ['invoice-reminders', workspaceId, invoiceId] });
+      await queryClient.invalidateQueries({ queryKey: ['reminders', workspaceId] });
+      setShowRemind(false);
+      setDraftId(null);
+    } catch (e2) {
+      setRemErr(e2 instanceof ApiClientError ? e2.message : 'Unable to send reminder');
+    } finally {
+      setRemBusy(false);
+    }
+  }
+
   if (isLoading) return <div style={{ color: 'var(--text-muted)' }}>Loading invoice...</div>;
   if (error || !data) {
     return (
@@ -140,6 +229,26 @@ export function InvoiceDetailView({ currentRole }: { currentRole: string }) {
           </div>
 
           <div style={{ display: 'flex', gap: 10 }}>
+            {invoice.status !== 'cancelled' && invoice.status !== 'draft' && (
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  const defaultTpl: ReminderTemplateKey =
+                    invoice.status === 'paid'
+                      ? 'payment_received'
+                      : invoice.status === 'overdue'
+                        ? 'overdue_followup'
+                        : 'upcoming_due';
+                  setTemplateKey(defaultTpl);
+                  setDraftId(null);
+                  setRemErr(null);
+                  setShowRemind(true);
+                  void handleGenerateDraft(defaultTpl);
+                }}
+              >
+                Send Reminder
+              </button>
+            )}
             {canPay && (
               <button
                 className="btn btn-primary"
@@ -223,6 +332,136 @@ export function InvoiceDetailView({ currentRole }: { currentRole: string }) {
           </div>
         )}
       </div>
+
+      <div className="card" style={{ marginTop: 20 }}>
+        <h2 style={{ margin: '0 0 14px', fontSize: 17 }}>
+          Reminder History ({remData?.reminders.length ?? 0})
+        </h2>
+        {!remData?.reminders.length ? (
+          <p style={{ color: 'var(--text-muted)', margin: 0, fontSize: 14 }}>
+            No reminders drafted or sent for this invoice yet.
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Template</th>
+                  <th>Recipient</th>
+                  <th>Subject</th>
+                  <th>Status</th>
+                  <th>Sent At</th>
+                </tr>
+              </thead>
+              <tbody>
+                {remData.reminders.map((r) => (
+                  <tr key={r.id}>
+                    <td className="mono">{r.templateKey}</td>
+                    <td>{r.recipient}</td>
+                    <td>{r.subject}</td>
+                    <td>
+                      <span
+                        className={`status-pill ${
+                          r.deliveryStatus === 'sent'
+                            ? 'pill-info'
+                            : r.deliveryStatus === 'failed'
+                              ? 'pill-concern'
+                              : 'pill-unknown'
+                        }`}
+                      >
+                        {r.deliveryStatus}
+                        {r.errorCode ? ` (${r.errorCode})` : ''}
+                      </span>
+                    </td>
+                    <td>{r.sentAt ? new Date(r.sentAt).toLocaleString('en-IN') : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {showRemind && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rem-title">
+          <div className="modal-card" style={{ maxWidth: 640 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h2 id="rem-title" style={{ margin: 0, fontSize: 18 }}>
+                Review &amp; Approve Email Reminder
+              </h2>
+              <button className="btn btn-secondary btn-sm" onClick={() => setShowRemind(false)}>
+                Close
+              </button>
+            </div>
+
+            {remErr && <div className="alert-error">{remErr}</div>}
+
+            <div className="field">
+              <label htmlFor="rem-tpl">Template</label>
+              <select
+                id="rem-tpl"
+                value={templateKey}
+                onChange={(e) => {
+                  const next = e.target.value as ReminderTemplateKey;
+                  setTemplateKey(next);
+                  void handleGenerateDraft(next);
+                }}
+              >
+                {REMINDER_TEMPLATE_KEYS.filter((k) =>
+                  invoice.status === 'paid' ? k === 'payment_received' : true,
+                ).map((k) => (
+                  <option key={k} value={k}>
+                    {k.replace(/_/g, ' ')}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <form onSubmit={handleApproveSend}>
+              <div className="field">
+                <label htmlFor="rem-to">Recipient Email *</label>
+                <input
+                  id="rem-to"
+                  type="email"
+                  value={remRecipient}
+                  onChange={(e) => setRemRecipient(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="rem-sub">Subject *</label>
+                <input
+                  id="rem-sub"
+                  value={remSubject}
+                  onChange={(e) => setRemSubject(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="rem-body">Message Body *</label>
+                <textarea
+                  id="rem-body"
+                  rows={7}
+                  value={remBody}
+                  onChange={(e) => setRemBody(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowRemind(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={remBusy || !draftId}>
+                  {remBusy ? 'Sending...' : 'Approve & Send Email'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {showPay && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pay-title">
